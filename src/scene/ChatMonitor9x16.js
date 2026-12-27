@@ -29,11 +29,13 @@ export class ChatMonitor9x16 {
 
     this.messages = [
       {
+        id: 'system-welcome',
         author: 'System',
-        text: 'Welcome to UrbanMasque Lo-Fi Radio. Superchats & new subscribers trigger live shoutouts!',
+        text: 'Welcome to UrbanMasque Lo-Fi Radio. Superchats, new subs & @urbanmasque shoutouts trigger live replies!',
         type: 'system',
       },
     ];
+    this.seenIds = new Set(['system-welcome']);
     this.pinnedSuperchat = null;
     this.pinnedUntil = 0;
     this.statusText = 'CHILL · LISTENING';
@@ -57,15 +59,27 @@ export class ChatMonitor9x16 {
     logo.src = './textures/logo_by_urbanmasque.png';
   }
 
-  addMessage({ author, text, type = 'chat', amount = null }) {
-    this.messages.push({ author, text, type, amount });
-    if (this.messages.length > 14) {
+  addMessage({ id = null, author, text, type = 'chat', amount = null }) {
+    if (id) {
+      if (this.seenIds.has(id)) return;
+      this.seenIds.add(id);
+      if (this.seenIds.size > 400) {
+        const first = this.seenIds.values().next().value;
+        this.seenIds.delete(first);
+      }
+    }
+
+    const isMention = type === 'chat' && /@urbanmasque(?:\.?tv)?\b/i.test(String(text || ''));
+    const normalizedType = isMention ? 'mention' : type;
+
+    this.messages.push({ id, author, text, type: normalizedType, amount });
+    if (this.messages.length > 30) {
       this.messages.shift();
     }
-    if (type === 'superchat') {
+    if (normalizedType === 'superchat') {
       this.pinnedSuperchat = { author, text, amount: amount || '$5.00', kind: 'superchat' };
       this.pinnedUntil = performance.now() + 14000;
-    } else if (type === 'subscriber') {
+    } else if (normalizedType === 'subscriber') {
       this.pinnedSuperchat = {
         author,
         text: text || 'Just subscribed to the channel!',
@@ -73,6 +87,14 @@ export class ChatMonitor9x16 {
         kind: 'subscriber',
       };
       this.pinnedUntil = performance.now() + 14000;
+    } else if (normalizedType === 'mention') {
+      this.pinnedSuperchat = {
+        author,
+        text,
+        amount: '@URBANMASQUE',
+        kind: 'mention',
+      };
+      this.pinnedUntil = performance.now() + 12000;
     }
     this.dirty = true;
   }
@@ -180,37 +202,56 @@ export class ChatMonitor9x16 {
       y += 146;
     }
 
-    // Scrolling chat messages
+    // Auto-scrolling chat messages: measure newest -> oldest so the latest messages
+    // are ALWAYS visible (never cut off at the bottom when chat fills the screen).
     const maxY = h - 98;
-    const recent = this.messages.slice(-10);
-    for (const msg of recent) {
-      if (y > maxY - 40) break;
+    const availH = Math.max(0, maxY - y);
+    ctx.font = '500 20px "Segoe UI", sans-serif';
 
+    const measured = [];
+    let usedH = 0;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const msg = this.messages[i];
+      const wrapped = this._wrapText(ctx, msg.text, w - 76, 3);
+      const boxH = 44 + wrapped.length * 24;
+      const needed = boxH + (measured.length > 0 ? 12 : 0);
+      if (usedH + needed > availH) break;
+      measured.unshift({ msg, wrapped, boxH });
+      usedH += needed;
+    }
+
+    for (const { msg, wrapped, boxH } of measured) {
       const isAvatar = msg.type === 'avatar';
       const isSuper = msg.type === 'superchat';
       const isSub = msg.type === 'subscriber';
+      const isMention = msg.type === 'mention';
       const bubbleFill = isSuper
         ? 'rgba(182, 54, 255, 0.56)'
         : isSub
           ? 'rgba(16, 185, 129, 0.52)'
-          : isAvatar
-            ? 'rgba(16, 152, 205, 0.44)'
-            : 'rgba(12, 10, 24, 0.72)';
-
-      ctx.font = '500 20px "Segoe UI", sans-serif';
-      const wrapped = this._wrapText(ctx, msg.text, w - 76, 3);
-      const boxH = 44 + wrapped.length * 24;
-      if (y + boxH > maxY) break;
+          : isMention
+            ? 'rgba(148, 56, 255, 0.46)'
+            : isAvatar
+              ? 'rgba(16, 152, 205, 0.44)'
+              : 'rgba(12, 10, 24, 0.72)';
 
       this._roundRect(ctx, 20, y, w - 40, boxH, 12, bubbleFill);
 
       ctx.font = '700 19px "Segoe UI", sans-serif';
-      ctx.fillStyle = isAvatar ? '#5ef2ff' : isSuper ? '#ffdf73' : isSub ? '#86efac' : '#d5a8ff';
+      ctx.fillStyle = isAvatar
+        ? '#5ef2ff'
+        : isSuper || isMention
+          ? '#ffdf73'
+          : isSub
+            ? '#86efac'
+            : '#d5a8ff';
       const label = isSuper
         ? `⚡ ${msg.author} (${msg.amount || '$5'})`
         : isSub
           ? `🎉 ${msg.author} · NEW SUB`
-          : msg.author;
+          : isMention
+            ? `⚡ ${msg.author}`
+            : msg.author;
       ctx.fillText(label, 36, y + 28);
 
       ctx.font = '500 20px "Segoe UI", sans-serif';
