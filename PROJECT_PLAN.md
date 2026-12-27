@@ -3,7 +3,8 @@
 - **Owner:** Warren Reid (`UrbanMasque.com`)
 - **Repository:** `https://github.com/WarrenRe/urbanmasque-lofi-stream`
 - **Live Demo URL:** `https://warrenre.github.io/urbanmasque-lofi-stream/`
-- **Status:** `Phase 4 In Progress — Published to GitHub Pages; Deploying Cloudflare Worker & Live APIs`
+- **Live Cloudflare Worker:** `https://urbanmasque-lofi-worker.warrencreid.workers.dev`
+- **Status:** `Phase 4 Near Complete — GitHub Pages & Cloudflare Worker Live; Ready for Encrypted API Secrets & OBS Test`
 - **Created:** 2026-12-27
 - **Last Updated:** 2026-12-27 (v0.6.4 Ready for Phase 4 Deployment)
 
@@ -136,8 +137,9 @@ urbanmasque-lofi-stream/
 - [x] Verify full frontend build (`npm run build`) and Cloudflare Worker JS syntax (`node --check`)
 - [x] Wire all **17 Low Fidelity Saints Suno `.mp3` tracks** into `public/music/` and `public/music/playlist.json` (ready for future Strudel repo mix-ins)
 - [x] Initialize public GitHub repo (`WarrenRe/urbanmasque-lofi-stream`) + push to `main` + enable GitHub Pages auto-deploy
-- [ ] *(Next)* Deploy Cloudflare Worker (`wrangler deploy`) & configure secrets (`YOUTUBE_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `STREAM_ACCESS_TOKEN`)
-- [ ] Set up OBS Studio scene stack (Layer 1: GitHub Pages Live Mode URL, Layer 2: `midjourney.tv` Browser Source aligned behind primary monitor) & run live YouTube unlisted test stream
+- [x] Deploy Cloudflare Worker (`https://urbanmasque-lofi-worker.warrencreid.workers.dev`)
+- [x] Configure encrypted Cloudflare Worker secrets (`STREAM_ACCESS_TOKEN`, `YOUTUBE_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`) via `npx wrangler secret put`
+- [ ] Set up OBS Studio scene stack (`?mode=live&capture=tab&...` for 1-click exact 3D `midjourney.tv` monitor tilt via Window Capture) & run live YouTube unlisted test stream
 
 ### Future Enhancements (Post-Launch)
 - Alternate mock-room dissolve transition scene for idle breaks

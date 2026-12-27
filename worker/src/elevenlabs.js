@@ -7,16 +7,18 @@ export async function synthesizeVoiceBase64({
   modelId = 'eleven_flash_v2_5',
   text,
 }) {
-  if (!apiKey || !voiceId || !text) return null;
+  const cleanKey = String(apiKey || '').trim();
+  const cleanVoice = String(voiceId || '').trim();
+  if (!cleanKey || !cleanVoice || !text) return null;
 
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
-    voiceId
+    cleanVoice
   )}?output_format=mp3_44100_128`;
 
   const res = await fetch(url, {
     method: 'POST',
     headers: {
-      'xi-api-key': apiKey,
+      'xi-api-key': cleanKey,
       'Content-Type': 'application/json',
       Accept: 'audio/mpeg',
     },
@@ -30,10 +32,12 @@ export async function synthesizeVoiceBase64({
         use_speaker_boost: true,
       },
     }),
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!res.ok) {
-    throw new Error(`ElevenLabs TTS failed (${res.status})`);
+    const detail = (await res.text().catch(() => '')).slice(0, 180);
+    throw new Error(`ElevenLabs TTS failed (${res.status}): ${detail}`);
   }
 
   const buf = await res.arrayBuffer();

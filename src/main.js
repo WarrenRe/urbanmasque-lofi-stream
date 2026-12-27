@@ -260,9 +260,56 @@ if (isLiveMode) {
   });
   bridge.start();
 } else {
+  const hasLiveWorker = Boolean(workerUrl && streamToken);
+  const modeBadge = document.getElementById('mode-badge');
+  if (hasLiveWorker && modeBadge) {
+    modeBadge.textContent = 'LIVE API TEST';
+    if (demoStatus) demoStatus.textContent = 'Live Worker Connected · Click Superchat / New Sub / Chat Reply';
+  }
+
+  async function speakViaLiveWorkerOrDemo(event) {
+    if (!hasLiveWorker) {
+      return handleAvatarSpeak(event);
+    }
+    try {
+      if (demoStatus) demoStatus.textContent = `Calling Gemini + ElevenLabs for ${event.author}...`;
+      const res = await fetch(`${workerUrl.replace(/\/$/, '')}/api/speak-test`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${streamToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          author: event.author,
+          message: event.originalMessage,
+          isSuperchat: Boolean(event.isSuperchat),
+          isSubscriber: Boolean(event.isSubscriber || event.eventType === 'subscriber'),
+          amount: event.amount || '$10.00',
+        }),
+      });
+      if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+      const live = await res.json();
+      if (live.skipReply || !live.spokenText) {
+        if (demoStatus) demoStatus.textContent = `Skipped reply (${live.trollReason || 'filtered'})`;
+        return;
+      }
+      return handleAvatarSpeak({
+        ...event,
+        spokenText: live.spokenText,
+        chatText: live.chatText || live.spokenText,
+        replyText: live.spokenText,
+        audioBase64: live.audioBase64 || null,
+      });
+    } catch (err) {
+      console.warn('[LiveRehearsal] Falling back to demo voice:', err.message);
+      if (demoStatus) demoStatus.textContent = `Worker error (${err.message}) · Demo fallback`;
+      return handleAvatarSpeak(event);
+    }
+  }
+
   const demo = new DemoSimulator({
     onChatMessage: (msg) => room.chatMonitor.addMessage(msg),
-    onAvatarSpeak: handleAvatarSpeak,
+    onAvatarSpeak: speakViaLiveWorkerOrDemo,
   });
   demo.startAmbientChat();
 

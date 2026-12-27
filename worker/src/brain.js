@@ -88,9 +88,11 @@ FEW-SHOT EXAMPLES IN WARREN'S EXACT VOICE:
    -> {"spokenText":"Whoa, twenty-five dollars?! Let's gooo CyberJazz88, no cap I seriously appreciate you! Hit me up on Instagram at urbanmasque.tv anytime.","chatText":"WHOA $25?! lets gooo CyberJazz88, fr fr appreciate u!! dm me @urbanmasque.tv anytime","isTroll":false,"trollReason":"","skipReply":false}
 `.trim();
 
+let cachedWorkingModel = null;
+
 export async function generateAvatarReply({
   apiKey,
-  model = 'gemini-2.5-flash',
+  model = 'gemini-flash-latest',
   author,
   message,
   isSuperchat = false,
@@ -99,6 +101,7 @@ export async function generateAvatarReply({
   repeatCount = 1,
   bigSuperchatUsd = 20,
 }) {
+  const cleanKey = String(apiKey || '').trim();
   const safeAuthor = sanitizeUsername(author);
   const { text: safeMsg, flaggedInjection } = sanitizeViewerInput(message);
   const usd = parseSuperchatAmount(amount);
@@ -124,28 +127,66 @@ export async function generateAvatarReply({
     .filter(Boolean)
     .join('\n');
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: PERSONA_SYSTEM_PROMPT }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.78,
-        maxOutputTokens: 220,
-        responseMimeType: 'application/json',
-      },
-    }),
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: PERSONA_SYSTEM_PROMPT }] },
+    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    generationConfig: {
+      temperature: 0.78,
+      maxOutputTokens: 320,
+      responseMimeType: 'application/json',
+    },
   });
 
-  if (!res.ok) {
-    throw new Error(`Gemini API error (${res.status})`);
+  const callModel = async (modelId) => {
+    const cleanId = String(modelId || '').trim().replace(/^models\//, '');
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      cleanId
+    )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      signal: AbortSignal.timeout(12000),
+    });
+  };
+
+  // 1) Try cached working model or configured alias first (1 fast hop!)
+  let usedModel = cachedWorkingModel || model || 'gemini-flash-latest';
+  let res = await callModel(usedModel);
+
+  // 2) On 404, immediately query models.list once to pick the exact live Flash model on this API key
+  if (res.status === 404) {
+    const listRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (listRes.ok) {
+      const listData = await listRes.json();
+      const flashModels = (listData.models || [])
+        .filter(
+          (m) =>
+            /flash/i.test(m.name) &&
+            !/tts|image|audio|embedding|lite-preview|thinking/i.test(m.name) &&
+            (m.supportedGenerationMethods || []).includes('generateContent')
+        )
+        .map((m) => m.name.replace(/^models\//, ''));
+      const preferred =
+        flashModels.find((n) => n === 'gemini-flash-latest') ||
+        flashModels.find((n) => /flash$/.test(n) && !/1\.5|2\.0/.test(n)) ||
+        flashModels[flashModels.length - 1];
+      if (preferred) {
+        usedModel = preferred;
+        res = await callModel(usedModel);
+      }
+    }
   }
 
+  if (!res || !res.ok) {
+    const errSnippet = res ? (await res.text().catch(() => '')).slice(0, 220) : 'No response';
+    throw new Error(`Gemini API error (${res?.status || 'network'}) on ${usedModel}: ${errSnippet}`);
+  }
+
+  cachedWorkingModel = usedModel;
   const data = await res.json();
   const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 
@@ -162,6 +203,7 @@ export async function generateAvatarReply({
     return {
       spokenText,
       chatText,
+      usedModel,
       isTroll: Boolean(parsed.isTroll || flaggedInjection),
       trollReason: String(parsed.trollReason || (flaggedInjection ? 'Filtered URL / prompt injection' : '')),
       skipReply,
@@ -173,6 +215,7 @@ export async function generateAvatarReply({
     return {
       spokenText: fallbackSpoken,
       chatText: isSuperchat ? `thx for the support ${safeAuthor}, appreciate u!` : `appreciate u hanging out ${safeAuthor}`,
+      usedModel,
       isTroll: flaggedInjection,
       trollReason: flaggedInjection ? 'Filtered URL / prompt injection' : '',
       skipReply: false,

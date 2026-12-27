@@ -7,20 +7,32 @@ let lastRegularVoiceAt = 0;
 const superchatCounts = new Map();
 const pendingSubscribers = [];
 
-function corsHeaders(env) {
+function corsHeaders(env, request = null) {
+  const reqOrigin = request?.headers?.get('Origin') || '';
+  const configured = env.ALLOWED_ORIGIN || '*';
+  let allowOrigin = configured;
+  if (
+    configured !== '*' &&
+    (reqOrigin === configured ||
+      reqOrigin === 'http://localhost:5173' ||
+      reqOrigin === 'http://127.0.0.1:5173')
+  ) {
+    allowOrigin = reqOrigin;
+  }
   return {
-    'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
+    'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
   };
 }
 
-function jsonResponse(body, status, env) {
+function jsonResponse(body, status, env, request = null) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...corsHeaders(env),
+      ...corsHeaders(env, request),
     },
   });
 }
@@ -55,7 +67,7 @@ async function logTrollToSheet(env, entry) {
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(env) });
+      return new Response(null, { status: 204, headers: corsHeaders(env, request) });
     }
 
     const url = new URL(request.url);
@@ -317,18 +329,23 @@ export default {
             })
           );
         }
-        const audioBase64 =
-          !result.skipReply && result.spokenText
-            ? await synthesizeVoiceBase64({
-                apiKey: env.ELEVENLABS_API_KEY,
-                voiceId: env.ELEVENLABS_VOICE_ID,
-                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
-                text: result.spokenText,
-              }).catch(() => null)
-            : null;
-        return jsonResponse({ ...result, audioBase64 }, 200, env);
+        let audioBase64 = null;
+        let elevenLabsError = null;
+        if (!result.skipReply && result.spokenText) {
+          try {
+            audioBase64 = await synthesizeVoiceBase64({
+              apiKey: env.ELEVENLABS_API_KEY,
+              voiceId: env.ELEVENLABS_VOICE_ID,
+              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+              text: result.spokenText,
+            });
+          } catch (ttsErr) {
+            elevenLabsError = ttsErr.message || 'ElevenLabs TTS failed';
+          }
+        }
+        return jsonResponse({ ...result, audioBase64, elevenLabsError }, 200, env, request);
       } catch (err) {
-        return jsonResponse({ error: err.message || 'Speak test failed' }, 500, env);
+        return jsonResponse({ error: err.message || 'Speak test failed' }, 500, env, request);
       }
     }
 
