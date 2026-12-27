@@ -25,8 +25,9 @@ export class AudioMixer {
     this.isPlaying = false;
     this.isDucked = false;
 
-    this.defaultMusicVolume = 0.72;
-    this.duckedMusicVolume = 0.16;
+    this.defaultMusicVolume = 0.58;
+    this.duckedMusicVolume = 0.13;
+    this.voiceVolume = 0.80;
 
     this.sunoSource = null;
     this.strudelSource = null;
@@ -55,7 +56,7 @@ export class AudioMixer {
     this.musicAnalyser.connect(this.masterGain);
 
     this.voiceGain = this.ctx.createGain();
-    this.voiceGain.gain.value = 1.0;
+    this.voiceGain.gain.value = this.voiceVolume;
 
     this.voiceAnalyser = this.ctx.createAnalyser();
     this.voiceAnalyser.fftSize = 256;

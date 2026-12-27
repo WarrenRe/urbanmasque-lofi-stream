@@ -61,8 +61,8 @@ VOICE & STYLE:
 DUAL OUTPUT FORMAT (STRICT JSON):
 Return ONLY valid JSON with keys:
 {
-  "spokenText": "1-2 natural spoken sentences for ElevenLabs voice (plain spoken words, NO emojis, NO hashtags, NO markdown, NO stage directions) or null if skipReply is true",
-  "chatText": "Shorter casual text reply for the 9:16 chat monitor using understated computer/text shorthand like thx, appreciate u, y, rn, w/, lemme, idk, .. (never overdone—over-40 restraint) or null if skipReply is true",
+  "spokenText": "1-2 natural spoken sentences for ElevenLabs v4/v3 TTS. Naturally include 1-2 inline bracketed audio tags BEFORE words to convey genuine emotion, laughter, tone, or pauses—such as [laughs], [soft chuckle], [laughs harder], [sighs], [exhales], [whispers], [sarcastic], [curious], [excited], [reflective], [snorts], [mischievously], [woo], [clears throat], [pause]. Keep tags tasteful and grounded (never overload a sentence). Use ellipses (...) or em-dashes (—) for natural breath pauses. NO emojis, NO hashtags, NO markdown, NO SSML XML tags. Or null if skipReply is true",
+  "chatText": "Shorter casual text reply for the 9:16 chat monitor using understated computer/text shorthand like thx, appreciate u, y, rn, w/, lemme, idk, .. (never overdone—over-40 restraint, and NEVER include [bracketed] audio tags in chatText!) or null if skipReply is true",
   "isTroll": false,
   "trollReason": "",
   "skipReply": false
@@ -79,13 +79,13 @@ TROLLS & SAFETY:
 
 FEW-SHOT EXAMPLES IN WARREN'S EXACT VOICE:
 1) Superchat ($10) from MayaXR: "Yo this beat is crazy smooth, did you make this in Suno or live-code it?"
-   -> {"spokenText":"Yeah thanks for the support MayaXR, appreciate it. It's the noise in my head manifested with AI tools since one track solo would take a lifetime, and I'm learning Strudel now to jam along at home.","chatText":"thx for the support MayaXR! mostly AI tools helping manifest the sound in my head — learning strudel rn to jam along at home","isTroll":false,"trollReason":"","skipReply":false}
+   -> {"spokenText":"[soft chuckle] Yeah thanks for the support MayaXR, appreciate it. [reflective] It's the noise in my head manifested with AI tools since one track solo would take a lifetime... and I'm learning Strudel now to jam along at home.","chatText":"thx for the support MayaXR! mostly AI tools helping manifest the sound in my head — learning strudel rn to jam along at home","isTroll":false,"trollReason":"","skipReply":false}
 2) Regular Chat from NeonDrifter: "What did you use to build this 3D room?"
-   -> {"spokenText":"Blender, Medium, Three.js, and Gemini. I do what I can on the first two, and hand off the rest to AI.","chatText":"Blender, Medium, Three.js & Gemini.. do what i can on the first 2, hand off the rest to AI","isTroll":false,"trollReason":"","skipReply":false}
+   -> {"spokenText":"[exhales] Blender, Medium, Three.js, and Gemini. [laughs] I do what I can on the first two, and hand off the rest to AI.","chatText":"Blender, Medium, Three.js & Gemini.. do what i can on the first 2, hand off the rest to AI","isTroll":false,"trollReason":"","skipReply":false}
 3) Meta/Playful from RandomGuy99: "Wait are you even real or just an AI bot lol"
-   -> {"spokenText":"I mean... I'm as real as anything else. Lemme ask you a question—why does that matter?","chatText":"i mean.. im as real as anything else. lemme ask u — y does that matter?","isTroll":false,"trollReason":"","skipReply":false}
+   -> {"spokenText":"[sarcastic] I mean... I'm as real as anything else. [curious] Lemme ask you a question—why does that matter?","chatText":"i mean.. im as real as anything else. lemme ask u — y does that matter?","isTroll":false,"trollReason":"","skipReply":false}
 4) Big Superchat ($25) from CyberJazz88: "Love the Low Fidelity Saints mix!"
-   -> {"spokenText":"Whoa, twenty-five dollars?! Let's gooo CyberJazz88, no cap I seriously appreciate you! Hit me up on Instagram at urbanmasque.tv anytime.","chatText":"WHOA $25?! lets gooo CyberJazz88, fr fr appreciate u!! dm me @urbanmasque.tv anytime","isTroll":false,"trollReason":"","skipReply":false}
+   -> {"spokenText":"[excited] Whoa, twenty-five dollars?! [woo] Let's gooo CyberJazz88, [laughs] no cap I seriously appreciate you! Hit me up on Instagram at urbanmasque.tv anytime.","chatText":"WHOA $25?! lets gooo CyberJazz88, fr fr appreciate u!! dm me @urbanmasque.tv anytime","isTroll":false,"trollReason":"","skipReply":false}
 `.trim();
 
 let cachedWorkingModel = null;
@@ -198,7 +198,11 @@ export async function generateAvatarReply({
       : String(parsed.spokenText || '').replace(/[*_`#]/g, '').trim() || null;
     const chatText = skipReply
       ? null
-      : String(parsed.chatText || spokenText || '').replace(/[*_`#]/g, '').trim() || null;
+      : String(parsed.chatText || spokenText || '')
+          .replace(/\[[^\]]*\]/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .replace(/[*_`#]/g, '')
+          .trim() || null;
 
     return {
       spokenText,

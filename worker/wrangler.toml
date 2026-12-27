@@ -6,7 +6,7 @@ compatibility_date = "2025-12-01"
 # Restrict to Warren's GitHub Pages origin
 ALLOWED_ORIGIN = "https://warrenre.github.io"
 GEMINI_MODEL = "gemini-flash-latest"
-ELEVENLABS_MODEL_ID = "eleven_flash_v2_5"
+ELEVENLABS_MODEL_ID = "eleven_v4"
 REGULAR_CHAT_COOLDOWN_MS = "300000"
 BIG_SUPERCHAT_USD = "20"
 

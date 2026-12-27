@@ -1,8 +1,8 @@
 {
   "shuffle": true,
   "loop": true,
-  "defaultMusicVolume": 0.72,
-  "duckedMusicVolume": 0.16,
+  "defaultMusicVolume": 0.58,
+  "duckedMusicVolume": 0.13,
   "strudelRepoBaseUrl": "",
   "tracks": [
     {

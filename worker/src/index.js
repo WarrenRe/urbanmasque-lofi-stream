@@ -179,7 +179,7 @@ export default {
               const audioBase64 = await synthesizeVoiceBase64({
                 apiKey: env.ELEVENLABS_API_KEY,
                 voiceId: env.ELEVENLABS_VOICE_ID,
-                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
                 text: result.spokenText,
               }).catch(() => null);
 
@@ -214,7 +214,7 @@ export default {
               const audioBase64 = await synthesizeVoiceBase64({
                 apiKey: env.ELEVENLABS_API_KEY,
                 voiceId: env.ELEVENLABS_VOICE_ID,
-                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
                 text: result.spokenText,
               }).catch(() => null);
 
@@ -267,7 +267,7 @@ export default {
               const audioBase64 = await synthesizeVoiceBase64({
                 apiKey: env.ELEVENLABS_API_KEY,
                 voiceId: env.ELEVENLABS_VOICE_ID,
-                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+                modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
                 text: result.spokenText,
               }).catch(() => null);
 
@@ -336,7 +336,7 @@ export default {
             audioBase64 = await synthesizeVoiceBase64({
               apiKey: env.ELEVENLABS_API_KEY,
               voiceId: env.ELEVENLABS_VOICE_ID,
-              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
               text: result.spokenText,
             });
           } catch (ttsErr) {

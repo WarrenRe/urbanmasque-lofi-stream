@@ -171,13 +171,17 @@ export class SpeechVisemeEngine {
    * instead of snapping rapidly between every letter.
    */
   startSpeech(text, estimatedDurationMs = null, celebrationMode = false) {
-    const clean = String(text || '').trim();
+    const raw = String(text || '').trim();
+    // Strip inline ElevenLabs v4/v3 audio tags ([laughs], [sighs], etc.) from mouth visemes
+    // while boosting facial warmth if expressive laugh/excited tags are present!
+    const hasExpressiveBoost = /\[(laughs|laughs harder|soft chuckle|excited|woo|mischievously)\]/i.test(raw);
+    const clean = raw.replace(/\[[^\]]*\]/g, ' ').replace(/\s{2,}/g, ' ').trim();
     if (!clean) {
       this.stopSpeech();
       return;
     }
 
-    this.celebrationMode = Boolean(celebrationMode);
+    this.celebrationMode = Boolean(celebrationMode || hasExpressiveBoost);
     this.timeline = this._buildTimeline(clean);
     const totalWeight = this.timeline.reduce((s, f) => s + f.weight, 0) || 1;
     const estMs = estimatedDurationMs || Math.max(4000, Math.min(8400, clean.length * 60));
