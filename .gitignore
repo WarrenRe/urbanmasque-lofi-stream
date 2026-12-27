@@ -1,0 +1,10 @@
+node_modules/
+dist/
+raw_assets/
+.env
+.env.*
+worker/.dev.vars
+worker/.wrangler/
+*.log
+.DS_Store
+Thumbs.db

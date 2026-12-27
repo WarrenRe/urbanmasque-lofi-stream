@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob: https:; connect-src 'self' blob: data: http://localhost:* http://127.0.0.1:* https://*.workers.dev https://raw.githubusercontent.com;"
+    />
+    <title>UrbanMasque // Lo-Fi AI Streamer Room</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        /* Keep transparent background so OBS Live Mode can layer midjourney.tv behind the 16:9 monitor cutout */
+        background: transparent;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        color: #f4eefc;
+        user-select: none;
+      }
+      body.demo-backdrop {
+        background: #090612;
+      }
+      #scene-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      /* Subtle Now Playing pill (positioned cleanly above bottom-left attribution strip) */
+      #now-playing {
+        position: fixed;
+        left: 24px;
+        bottom: 34px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px;
+        border-radius: 999px;
+        background: rgba(14, 10, 28, 0.72);
+        border: 1px solid rgba(196, 118, 255, 0.35);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        font-size: 13px;
+        letter-spacing: 0.02em;
+        z-index: 10;
+      }
+
+      /* Small translucent white creator attribution strip at bottom-left */
+      #asset-attribution {
+        position: fixed;
+        left: 24px;
+        bottom: 8px;
+        max-width: 62vw;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: rgba(10, 8, 22, 0.56);
+        backdrop-filter: blur(6px);
+        font-size: 10px;
+        line-height: 1.3;
+        letter-spacing: 0.02em;
+        color: rgba(255, 255, 255, 0.72);
+        pointer-events: none;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        z-index: 10;
+      }
+      #asset-attribution.empty {
+        display: none;
+      }
+      #now-playing .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #35e0ff;
+        box-shadow: 0 0 10px #35e0ff;
+        animation: pulse 1.8s infinite ease-in-out;
+      }
+      #now-playing .source-tag {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(180, 76, 255, 0.25);
+        color: #e6c6ff;
+      }
+      #now-playing .eq-bars {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 14px;
+        width: 14px;
+      }
+      #now-playing .eq-bars span {
+        display: block;
+        width: 3px;
+        height: 3px;
+        border-radius: 2px;
+        background: #35e0ff;
+        transition: height 0.06s linear;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.45; transform: scale(0.9); }
+        50% { opacity: 1; transform: scale(1.15); }
+      }
+
+      /* Superchat toast banner */
+      #superchat-banner {
+        position: fixed;
+        top: 24px;
+        left: 50%;
+        transform: translateX(-50%) translateY(-140%);
+        min-width: 340px;
+        max-width: 560px;
+        padding: 14px 20px;
+        border-radius: 16px;
+        background: linear-gradient(135deg, rgba(168, 42, 255, 0.92), rgba(20, 174, 224, 0.92));
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        box-shadow: 0 14px 40px rgba(154, 48, 255, 0.45);
+        transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+        z-index: 20;
+        pointer-events: none;
+      }
+      #superchat-banner.visible {
+        transform: translateX(-50%) translateY(0);
+      }
+      #superchat-banner.subscriber-theme {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.94), rgba(14, 165, 233, 0.94));
+        box-shadow: 0 14px 40px rgba(16, 185, 129, 0.45);
+      }
+      #superchat-banner .sc-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-weight: 700;
+        font-size: 14px;
+        margin-bottom: 4px;
+      }
+      #superchat-banner .sc-amount {
+        background: rgba(0, 0, 0, 0.28);
+        padding: 2px 10px;
+        border-radius: 999px;
+        font-size: 13px;
+      }
+      #superchat-banner .sc-msg {
+        font-size: 13px;
+        line-height: 1.35;
+        color: #fff;
+      }
+
+      /* Demo Mode Compact Control Bar (bottom-right horizontal pill; hidden in ?mode=live) */
+      #demo-controls {
+        position: fixed;
+        bottom: 18px;
+        right: 18px;
+        padding: 8px 10px;
+        border-radius: 12px;
+        background: rgba(14, 10, 26, 0.84);
+        border: 1px solid rgba(168, 92, 255, 0.35);
+        backdrop-filter: blur(12px);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+        z-index: 30;
+        font-size: 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-width: 560px;
+      }
+      #demo-controls.hidden {
+        display: none;
+      }
+      #demo-controls h3 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #d6a4ff;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+      }
+      #demo-controls .badge {
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(53, 224, 255, 0.2);
+        color: #7eeeff;
+      }
+      #demo-controls .btn-stack {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      #demo-controls button {
+        padding: 6px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f6f0ff;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.18s, transform 0.12s, border-color 0.18s;
+      }
+      #demo-controls button:hover {
+        background: rgba(176, 84, 255, 0.28);
+        border-color: rgba(214, 164, 255, 0.55);
+      }
+      #demo-controls button:active {
+        transform: scale(0.98);
+      }
+      #demo-controls button.primary {
+        background: linear-gradient(135deg, #9836ff, #1da9d8);
+        border: none;
+      }
+      #demo-controls .status-line {
+        color: #9e91b5;
+        font-size: 10.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="scene-canvas"></canvas>
+
+    <div id="superchat-banner" aria-live="polite">
+      <div class="sc-header">
+        <span id="sc-author">@Viewer</span>
+        <span class="sc-amount" id="sc-amount">$10.00</span>
+      </div>
+      <div class="sc-msg" id="sc-msg">Loving the lo-fi stream!</div>
+    </div>
+
+    <div id="now-playing">
+      <span class="dot"></span>
+      <span class="eq-bars" id="audio-eq" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </span>
+      <span class="source-tag" id="track-source">DEMO SYNTH</span>
+      <span id="track-title">Click "Start Audio" for Lo-Fi Mix</span>
+    </div>
+
+    <div id="asset-attribution" class="empty" aria-label="3D Asset Credits"></div>
+
+    <aside id="demo-controls">
+      <h3>
+        <span>Demo Controls (Zero API Cost)</span>
+        <span class="badge" id="mode-badge">DEMO MODE</span>
+      </h3>
+      <div class="btn-stack">
+        <button id="btn-audio" class="primary">▶ Audio / Next</button>
+        <button id="btn-superchat">⚡ Superchat ($10)</button>
+        <button id="btn-sub">🎉 New Sub</button>
+        <button id="btn-chat">💬 Chat Reply</button>
+        <button id="btn-cutout">🖥️ OBS Cutout</button>
+      </div>
+      <div class="status-line" id="demo-status">
+        State: Idle · Waiting for interaction
+      </div>
+    </aside>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

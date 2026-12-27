@@ -1,0 +1,156 @@
+{
+  "shuffle": true,
+  "loop": true,
+  "defaultMusicVolume": 0.72,
+  "duckedMusicVolume": 0.16,
+  "strudelRepoBaseUrl": "",
+  "tracks": [
+    {
+      "id": "lfs-01",
+      "title": "0x737061726b",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/0x737061726b_by_low_fidelity_saints.mp3",
+      "bpm": 82
+    },
+    {
+      "id": "lfs-02",
+      "title": "Almost Made it Out (Urban Edit)",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/almost_made_it_out__urban_edit__by_low_fidelity_saints.mp3",
+      "bpm": 84
+    },
+    {
+      "id": "lfs-03",
+      "title": "Classrooms that forgot me",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/classrooms_that_forgot_me_by_low_fildelity_saints.mp3",
+      "bpm": 78
+    },
+    {
+      "id": "lfs-04",
+      "title": "Digital Seer",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/digital_seer_by_low_fidelity_saints.mp3",
+      "bpm": 86
+    },
+    {
+      "id": "lfs-05",
+      "title": "Echoes in the Ether",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/echoes_in_the_ether_by_low_fidelity_saints.mp3",
+      "bpm": 80
+    },
+    {
+      "id": "lfs-06",
+      "title": "Illusions of Grip",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/illusions_of_grip_by_low_fidelity_saints.mp3",
+      "bpm": 82
+    },
+    {
+      "id": "lfs-07",
+      "title": "Insufficient Fare",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/insufficient_fare_by_low_fidelity_saints.mp3",
+      "bpm": 79
+    },
+    {
+      "id": "lfs-08",
+      "title": "Life Is But a Dream",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/life_is_but_a_dream_by_low_fidelity_saints.mp3",
+      "bpm": 76
+    },
+    {
+      "id": "lfs-09",
+      "title": "Lossless",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/lossless_by_low_fidelity_saints.mp3",
+      "bpm": 84
+    },
+    {
+      "id": "lfs-10",
+      "title": "No More Support",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/no_more_support_by_low_fidelity_saints.mp3",
+      "bpm": 80
+    },
+    {
+      "id": "lfs-11",
+      "title": "Orphaned Packets",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/orphaned_packets_by_low_fidelity_saints.mp3",
+      "bpm": 85
+    },
+    {
+      "id": "lfs-12",
+      "title": "Read Only",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/read_only_by_low_fidelity_saints.mp3",
+      "bpm": 82
+    },
+    {
+      "id": "lfs-13",
+      "title": "Remain",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/remain_by_low_fidelity_saints.mp3",
+      "bpm": 78
+    },
+    {
+      "id": "lfs-14",
+      "title": "Seen at 0214AM",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/seen_at_0214am_by_low_fidelity_saints.mp3",
+      "bpm": 80
+    },
+    {
+      "id": "lfs-15",
+      "title": "Still in the Now",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/still_in_the_now_by_low_fidelity_saints.mp3",
+      "bpm": 77
+    },
+    {
+      "id": "lfs-16",
+      "title": "They said we all rise together",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/they_said_we_all_rise_together_by_low_fideltiy_saints.mp3",
+      "bpm": 83
+    },
+    {
+      "id": "lfs-17",
+      "title": "They'd Like It, If They Didn't Know",
+      "artist": "Low Fidelity Saints",
+      "type": "mp3",
+      "url": "./music/they_d_like_it__if_they_didn_t_know_by_loe_fidelity_saints.mp3",
+      "bpm": 81
+    }
+  ],
+  "examples": {
+    "strudelPattern": {
+      "id": "strudel-mix-01",
+      "title": "Urban Pulse (Strudel Live Pattern)",
+      "artist": "Warren (Strudel)",
+      "type": "strudel",
+      "url": "https://raw.githubusercontent.com/<user>/<strudel-repo>/main/patterns/urban-pulse.strudel",
+      "durationSec": 180,
+      "bpm": 84
+    }
+  }
+}
