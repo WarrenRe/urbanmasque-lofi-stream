@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob: https:; connect-src 'self' blob: data: http://localhost:* http://127.0.0.1:* https://*.workers.dev https://raw.githubusercontent.com;"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob: https:; frame-src 'self' https://www.midjourney.tv https://midjourney.tv; connect-src 'self' blob: data: http://localhost:* http://127.0.0.1:* https://*.workers.dev https://raw.githubusercontent.com;"
     />
     <title>UrbanMasque // Lo-Fi AI Streamer Room</title>
     <style>
@@ -28,10 +28,23 @@
       body.demo-backdrop {
         background: #090612;
       }
+      #css3d-layer {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        z-index: 1;
+        overflow: hidden;
+        background: transparent;
+      }
       #scene-canvas {
+        position: fixed;
+        inset: 0;
         display: block;
         width: 100vw;
         height: 100vh;
+        z-index: 2;
+        pointer-events: none;
       }
 
       /* Subtle Now Playing pill (positioned cleanly above bottom-left attribution strip) */
@@ -158,6 +171,29 @@
         color: #fff;
       }
 
+      /* Subtle top-right Link Tab button in Live Mode (auto-hides once midjourney.tv tab is linked) */
+      #live-link-btn {
+        position: fixed;
+        top: 14px;
+        right: 14px;
+        padding: 7px 12px;
+        border-radius: 999px;
+        border: 1px solid rgba(196, 118, 255, 0.45);
+        background: rgba(14, 10, 28, 0.78);
+        color: #f4eefc;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        z-index: 35;
+        display: none;
+        backdrop-filter: blur(8px);
+      }
+      #live-link-btn.visible {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
       /* Demo Mode Compact Control Bar (bottom-right horizontal pill; hidden in ?mode=live) */
       #demo-controls {
         position: fixed;
@@ -230,6 +266,7 @@
     </style>
   </head>
   <body>
+    <div id="css3d-layer" aria-hidden="true"></div>
     <canvas id="scene-canvas"></canvas>
 
     <div id="superchat-banner" aria-live="polite">
@@ -251,6 +288,10 @@
 
     <div id="asset-attribution" class="empty" aria-label="3D Asset Credits"></div>
 
+    <button id="live-link-btn" title="Share your midjourney.tv browser tab directly onto the 3D monitor">
+      📺 Link midjourney.tv Tab
+    </button>
+
     <aside id="demo-controls">
       <h3>
         <span>Demo Controls (Zero API Cost)</span>
@@ -261,6 +302,7 @@
         <button id="btn-superchat">⚡ Superchat ($10)</button>
         <button id="btn-sub">🎉 New Sub</button>
         <button id="btn-chat">💬 Chat Reply</button>
+        <button id="btn-link-tab">📺 Link Tab</button>
         <button id="btn-cutout">🖥️ OBS Cutout</button>
       </div>
       <div class="status-line" id="demo-status">

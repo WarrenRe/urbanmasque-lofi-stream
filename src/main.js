@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { StreamerRoom } from './scene/StreamerRoom.js';
 import { AvatarController } from './scene/AvatarController.js';
+import { MidjourneyEmbed } from './scene/MidjourneyEmbed.js';
 import { AssetAttributionBar } from './scene/AssetAttribution.js';
 import { AudioMixer } from './audio/AudioMixer.js';
 import { LiveBridgeClient } from './services/LiveBridgeClient.js';
@@ -8,12 +9,16 @@ import { DemoSimulator } from './services/DemoSimulator.js';
 
 const params = new URLSearchParams(window.location.search);
 const isLiveMode = params.get('mode') === 'live';
+const useIframeEmbed = params.get('tv') === 'embed';
+const embedUrl = params.get('tvUrl') || 'https://www.midjourney.tv/';
 const workerUrl = params.get('worker') || '';
 const streamToken = params.get('token') || '';
 const videoId = params.get('videoId') || '';
 
 // DOM hooks
+const css3dLayer = document.getElementById('css3d-layer');
 const canvas = document.getElementById('scene-canvas');
+const liveLinkBtn = document.getElementById('live-link-btn');
 const demoControls = document.getElementById('demo-controls');
 const demoStatus = document.getElementById('demo-status');
 const trackTitleEl = document.getElementById('track-title');
@@ -26,6 +31,11 @@ const scMsgEl = document.getElementById('sc-msg');
 
 if (isLiveMode) {
   demoControls.classList.add('hidden');
+  // In browser Window-Capture mode (?mode=live&capture=tab), show a tiny 1-click button
+  // that auto-hides the moment your midjourney.tv tab is linked directly onto the 3D monitor!
+  if (params.get('capture') === 'tab' && liveLinkBtn) {
+    liveLinkBtn.classList.add('visible');
+  }
 }
 
 // Renderer with alpha enabled for OBS transparent 16:9 monitor cutout
@@ -62,7 +72,69 @@ const attributionBar = new AssetAttributionBar('asset-attribution');
 window.__urbanmasqueAttribution = attributionBar;
 
 const room = new StreamerRoom(scene, attributionBar);
-room.monitorCutout.setCutoutMode(isLiveMode);
+const midjourneyEmbed = new MidjourneyEmbed(css3dLayer, room.monitorCutout.mesh, {
+  widthM: 0.75,
+  heightM: 0.422,
+  url: embedUrl,
+});
+
+function setMonitorMode(mode) {
+  // 'demo' | 'embed' | 'obs-cutout'
+  if (mode === 'embed') {
+    room.monitorCutout.detachVideoStream();
+    room.monitorCutout.setCutoutMode(true);
+    midjourneyEmbed.setEnabled(true);
+  } else if (mode === 'obs-cutout') {
+    room.monitorCutout.detachVideoStream();
+    room.monitorCutout.setCutoutMode(true);
+    midjourneyEmbed.setEnabled(false);
+  } else {
+    room.monitorCutout.setCutoutMode(false);
+    midjourneyEmbed.setEnabled(false);
+  }
+}
+
+async function linkBrowserTabToMonitor() {
+  if (room.monitorCutout.videoMode) {
+    room.monitorCutout.detachVideoStream();
+    if (demoStatus) demoStatus.textContent = 'Monitor: Unlinked tab (Demo Visual Reel)';
+    if (liveLinkBtn && params.get('capture') === 'tab') liveLinkBtn.classList.add('visible');
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    if (demoStatus) demoStatus.textContent = 'Monitor: Open in Chrome/Edge to link a browser tab';
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30, max: 60 } },
+      audio: false,
+      preferCurrentTab: false,
+    });
+    midjourneyEmbed.setEnabled(false);
+    await room.monitorCutout.attachVideoStream(stream, () => {
+      if (demoStatus) demoStatus.textContent = 'Monitor: Tab stream ended';
+      if (liveLinkBtn && params.get('capture') === 'tab') liveLinkBtn.classList.add('visible');
+    });
+    liveLinkBtn?.classList.remove('visible');
+    if (demoStatus) demoStatus.textContent = 'Monitor: Live Tab Mapped Directly in 3D!';
+  } catch (err) {
+    if (demoStatus) demoStatus.textContent = `Monitor: Tab capture cancelled (${err.name || 'canceled'})`;
+  }
+}
+
+liveLinkBtn?.addEventListener('click', () => {
+  linkBrowserTabToMonitor();
+});
+
+// Live Mode defaults to transparent OBS Cutout (or ?capture=tab for 1-click VideoTexture,
+// or ?tv=embed for optional affine iframe test). Demo Mode defaults to built-in visual reel.
+let activeMonitorMode = useIframeEmbed
+  ? 'embed'
+  : isLiveMode && params.get('capture') !== 'tab'
+    ? 'obs-cutout'
+    : 'demo';
+setMonitorMode(activeMonitorMode);
 
 const avatar = new AvatarController(scene, attributionBar);
 avatar.load('./models/avatar.glb');
@@ -207,12 +279,16 @@ if (isLiveMode) {
   document.getElementById('btn-chat').addEventListener('click', () => {
     demo.triggerRegularReply();
   });
+  document.getElementById('btn-link-tab').addEventListener('click', () => {
+    linkBrowserTabToMonitor();
+  });
   document.getElementById('btn-cutout').addEventListener('click', () => {
-    const nextCutout = !room.monitorCutout.cutoutMode;
-    room.monitorCutout.setCutoutMode(nextCutout);
-    demoStatus.textContent = nextCutout
-      ? 'Monitor: OBS Transparent Cutout Active'
-      : 'Monitor: Demo Visual Reel Active';
+    activeMonitorMode = activeMonitorMode === 'obs-cutout' ? 'demo' : 'obs-cutout';
+    setMonitorMode(activeMonitorMode);
+    demoStatus.textContent =
+      activeMonitorMode === 'obs-cutout'
+        ? 'Monitor: OBS Transparent Cutout Active'
+        : 'Monitor: Demo Visual Reel Active';
   });
 }
 
@@ -220,6 +296,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  midjourneyEmbed.setSize(window.innerWidth, window.innerHeight);
 });
 
 const clock = new THREE.Clock();
@@ -242,6 +319,7 @@ function animate() {
   room.update(dt, elapsed, beatEnergy);
   avatar.update(dt, elapsed, beatEnergy, voiceLevel);
 
+  midjourneyEmbed.render(camera);
   renderer.render(scene, camera);
 }
 animate();

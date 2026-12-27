@@ -15,6 +15,11 @@ export class MonitorCutout {
     this.width = width;
     this.height = height;
     this.cutoutMode = false;
+    this.videoMode = false;
+    this.videoEl = null;
+    this.videoTexture = null;
+    this.videoMaterial = null;
+    this.mediaStream = null;
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = 640;
@@ -55,12 +60,82 @@ export class MonitorCutout {
 
   setCutoutMode(enabled) {
     this.cutoutMode = Boolean(enabled);
-    this.mesh.material = this.cutoutMode ? this.cutoutMaterial : this.demoMaterial;
+    if (this.cutoutMode) {
+      this.mesh.material = this.cutoutMaterial;
+    } else if (this.videoMode && this.videoMaterial) {
+      this.mesh.material = this.videoMaterial;
+    } else {
+      this.mesh.material = this.demoMaterial;
+    }
     document.body.classList.toggle('demo-backdrop', !this.cutoutMode);
   }
 
+  /**
+   * Maps a live browser tab/window MediaStream (e.g. midjourney.tv via getDisplayMedia)
+   * directly onto the 3D monitor mesh as a native WebGL VideoTexture—mathematically
+   * exact 3D perspective tilt, native mic/bezel depth occlusion, zero OBS tilt setup!
+   */
+  async attachVideoStream(stream, onEnded = null) {
+    this.detachVideoStream();
+    this.mediaStream = stream;
+
+    const video = document.createElement('video');
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+    await video.play();
+
+    const tex = new THREE.VideoTexture(video);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+
+    this.videoEl = video;
+    this.videoTexture = tex;
+    this.videoMaterial = new THREE.MeshBasicMaterial({
+      map: tex,
+      toneMapped: false,
+    });
+    this.videoMode = true;
+    this.cutoutMode = false;
+    this.mesh.material = this.videoMaterial;
+    document.body.classList.add('demo-backdrop');
+
+    const [track] = stream.getVideoTracks();
+    if (track) {
+      track.addEventListener('ended', () => {
+        this.detachVideoStream();
+        onEnded?.();
+      });
+    }
+  }
+
+  detachVideoStream() {
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((t) => t.stop());
+      this.mediaStream = null;
+    }
+    if (this.videoEl) {
+      this.videoEl.pause();
+      this.videoEl.srcObject = null;
+      this.videoEl = null;
+    }
+    if (this.videoTexture) {
+      this.videoTexture.dispose();
+      this.videoTexture = null;
+    }
+    if (this.videoMaterial) {
+      this.videoMaterial.dispose();
+      this.videoMaterial = null;
+    }
+    this.videoMode = false;
+    if (!this.cutoutMode) {
+      this.mesh.material = this.demoMaterial;
+    }
+  }
+
   update(elapsed, beatEnergy = 0) {
-    if (this.cutoutMode) return;
+    if (this.cutoutMode || this.videoMode) return;
 
     const ctx = this.ctx;
     const w = this.canvas.width;
