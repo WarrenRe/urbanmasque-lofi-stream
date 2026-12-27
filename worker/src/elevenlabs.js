@@ -1,36 +1,52 @@
 /**
- * ElevenLabs TTS synthesis supporting expressive v4 / v3 inline Audio Tags
- * ([laughs], [sighs], [sarcastic], [excited], [curious], [whispers], [woo], etc.)
- * with clean automatic fallback across eleven_v4 -> eleven_v3 -> eleven_flash_v2_5
- * (stripping bracketed tags only if falling back to v2.5 so tags are never read aloud).
+ * ElevenLabs TTS synthesis supporting:
+ *   1) True low-latency HTTP streaming (`synthesizeVoiceStream` -> /stream endpoint)
+ *      piping audio/mpeg chunks directly to the browser without waiting for full download.
+ *   2) Base64 helper (`synthesizeVoiceBase64`) for /api/speak-test compatibility.
+ *
+ * Supports expressive v4 / v3 inline Audio Tags ([laughs], [sighs], [sarcastic], etc.)
+ * with clean automatic fallback across eleven_v4 -> eleven_v3 -> eleven_flash_v2_5.
  */
-export async function synthesizeVoiceBase64({
+
+async function fetchElevenLabsAudio({
   apiKey,
   voiceId,
   modelId = 'eleven_v4',
   text,
+  stream = true,
 }) {
   const cleanKey = String(apiKey || '').trim();
   const cleanVoice = String(voiceId || '').trim();
   if (!cleanKey || !cleanVoice || !text) return null;
 
-  const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
-    cleanVoice
-  )}?output_format=mp3_44100_128`;
+  const chain = Array.from(
+    new Set([modelId, 'eleven_v4', 'eleven_v3', 'eleven_flash_v2_5'].filter(Boolean))
+  );
+  let lastErr = '';
 
-  const trySynthesize = async (candidateModel, spokenInput) => {
-    const isExpressiveV34 = /^eleven_v[34]/i.test(candidateModel);
+  for (const candidate of chain) {
+    const isExpressiveV34 = /^eleven_v[34]/i.test(candidate);
+    const inputText = isExpressiveV34
+      ? text
+      : String(text).replace(/\[[^\]]*\]/g, ' ').replace(/\s{2,}/g, ' ').trim();
+
+    const pathSuffix = stream ? '/stream' : '';
+    const latencyParam = stream && !isExpressiveV34 ? '&optimize_streaming_latency=3' : '';
+    const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
+      cleanVoice
+    )}${pathSuffix}?output_format=mp3_44100_128${latencyParam}`;
+
     const body = isExpressiveV34
       ? {
-          text: spokenInput,
-          model_id: candidateModel,
+          text: inputText,
+          model_id: candidate,
           voice_settings: {
             stability: 0.5,
           },
         }
       : {
-          text: spokenInput,
-          model_id: candidateModel,
+          text: inputText,
+          model_id: candidate,
           voice_settings: {
             stability: 0.48,
             similarity_boost: 0.78,
@@ -39,7 +55,7 @@ export async function synthesizeVoiceBase64({
           },
         };
 
-    return fetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: {
         'xi-api-key': cleanKey,
@@ -47,36 +63,48 @@ export async function synthesizeVoiceBase64({
         Accept: 'audio/mpeg',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(20000),
     });
-  };
 
-  // Prefer expressive Audio-Tag models (eleven_v4 -> eleven_v3), then clean tag-stripped v2.5 fallback
-  const chain = Array.from(new Set([modelId, 'eleven_v4', 'eleven_v3', 'eleven_flash_v2_5'].filter(Boolean)));
-  let res = null;
-  let lastErr = '';
-
-  for (const candidate of chain) {
-    const supportsTags = /^eleven_v[34]/i.test(candidate);
-    const inputText = supportsTags
-      ? text
-      : String(text).replace(/\[[^\]]*\]/g, ' ').replace(/\s{2,}/g, ' ').trim();
-
-    res = await trySynthesize(candidate, inputText);
     if (res.ok) {
-      const buf = await res.arrayBuffer();
-      return arrayBufferToBase64(buf);
+      return { response: res, modelUsed: candidate };
     }
 
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     lastErr = `ElevenLabs TTS failed (${res.status}) on ${candidate}: ${detail}`;
-    // Stop retrying on auth/quota errors (401/403/429); retry next model on 400/404/422
     if (res.status === 401 || res.status === 403 || res.status === 429) {
       break;
     }
   }
 
   throw new Error(lastErr || 'ElevenLabs TTS failed');
+}
+
+export async function synthesizeVoiceStream({
+  apiKey,
+  voiceId,
+  modelId = 'eleven_v4',
+  text,
+}) {
+  return fetchElevenLabsAudio({ apiKey, voiceId, modelId, text, stream: true });
+}
+
+export async function synthesizeVoiceBase64({
+  apiKey,
+  voiceId,
+  modelId = 'eleven_v4',
+  text,
+}) {
+  const result = await fetchElevenLabsAudio({
+    apiKey,
+    voiceId,
+    modelId,
+    text,
+    stream: false,
+  });
+  if (!result) return null;
+  const buf = await result.response.arrayBuffer();
+  return arrayBufferToBase64(buf);
 }
 
 function arrayBufferToBase64(buffer) {

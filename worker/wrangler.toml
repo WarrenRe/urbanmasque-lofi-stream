@@ -7,9 +7,7 @@ compatibility_date = "2025-12-01"
 ALLOWED_ORIGIN = "https://warrenre.github.io"
 GEMINI_MODEL = "gemini-flash-latest"
 ELEVENLABS_MODEL_ID = "eleven_v4"
-REGULAR_CHAT_COOLDOWN_MS = "300000"
-SLOW_CHAT_MAX_PER_MIN = "1.5"
-MENTION_COOLDOWN_MS = "15000"
+SMALL_ROOM_MAX_VIEWERS = "10"
 BIG_SUPERCHAT_USD = "20"
 
 # Set secrets via CLI (NEVER commit real keys):

@@ -1,17 +1,17 @@
-import { resolveLiveChatId, pollLiveChat } from './youtube.js';
+import { getLiveStreamMeta, pollLiveChat } from './youtube.js';
 import { generateAvatarReply, sanitizeUsername } from './brain.js';
-import { synthesizeVoiceBase64 } from './elevenlabs.js';
+import { synthesizeVoiceStream, synthesizeVoiceBase64 } from './elevenlabs.js';
 
-// Per-isolate state for cooldowns, slow-chat velocity tracking, repeat Superchatters & sub queue
-let lastRegularVoiceAt = 0;
-let lastMentionVoiceAt = 0;
+// Per-isolate state for timestamp-minute regular chat gating, repeat Superchatters,
+// live concurrent viewer cache, and subscriber webhook queue.
+let lastSpokenRegularMinute = -1;
+let cachedViewers = { videoId: '', count: null, fetchedAt: 0 };
 const superchatCounts = new Map();
 const pendingSubscribers = [];
-const recentChatTimestamps = []; // rolling 5-minute window for slow-chat detection
 const seenMessageIds = new Set();
 
 const MENTION_REGEX = /@urbanmasque(?:\.?tv)?\b/i;
-const ROLLING_WINDOW_MS = 5 * 60 * 1000;
+const VIEWER_CACHE_MS = 30000;
 
 function corsHeaders(env, request = null) {
   const reqOrigin = request?.headers?.get('Origin') || '';
@@ -49,31 +49,23 @@ function isAuthorized(request, env) {
   return auth === `Bearer ${env.STREAM_ACCESS_TOKEN}`;
 }
 
-function recordChatActivity(messages, now) {
-  for (const m of messages) {
-    if (m.type === 'chat' && m.id && !seenMessageIds.has(m.id)) {
-      const ts = Date.parse(m.publishedAt || '') || now;
-      recentChatTimestamps.push(ts);
-    }
-  }
-  // Prune timestamps older than the 5-minute rolling window
-  const cutoff = now - ROLLING_WINDOW_MS;
-  while (recentChatTimestamps.length > 0 && recentChatTimestamps[0] < cutoff) {
-    recentChatTimestamps.shift();
-  }
-  // Keep seenMessageIds bounded
+function markSeen(messages) {
   for (const m of messages) {
     if (m.id) seenMessageIds.add(m.id);
   }
-  if (seenMessageIds.size > 500) {
-    const excess = seenMessageIds.size - 300;
+  if (seenMessageIds.size > 600) {
+    const excess = seenMessageIds.size - 350;
     let i = 0;
     for (const id of seenMessageIds) {
       seenMessageIds.delete(id);
       if (++i >= excess) break;
     }
   }
-  return recentChatTimestamps.length / (ROLLING_WINDOW_MS / 60000);
+}
+
+function msgTimestampMs(msg, fallbackNow) {
+  const parsed = Date.parse(msg?.publishedAt || '');
+  return Number.isFinite(parsed) ? parsed : fallbackNow;
 }
 
 async function logTrollToSheet(env, entry) {
@@ -110,9 +102,9 @@ export default {
         {
           ok: true,
           service: 'urbanmasque-lofi-worker',
-          cooldownMs: Number(env.REGULAR_CHAT_COOLDOWN_MS || 300000),
-          slowChatMaxPerMin: Number(env.SLOW_CHAT_MAX_PER_MIN || 1.5),
-          mentionCooldownMs: Number(env.MENTION_COOLDOWN_MS || 15000),
+          ttsMode: 'stream',
+          regularChatRule: 'first-message-per-minute',
+          smallRoomMaxViewers: Number(env.SMALL_ROOM_MAX_VIEWERS || 10),
           bigSuperchatUsd: Number(env.BIG_SUPERCHAT_USD || 20),
           trollSheetConfigured: Boolean(env.TROLL_WEBHOOK_URL),
         },
@@ -124,6 +116,38 @@ export default {
 
     if (!isAuthorized(request, env)) {
       return jsonResponse({ error: 'Unauthorized stream token' }, 401, env, request);
+    }
+
+    // Low-latency ElevenLabs audio streaming endpoint: pipes audio/mpeg chunks directly
+    // from ElevenLabs /stream to the browser so playback starts on the first chunk!
+    if (url.pathname === '/api/tts-stream' && request.method === 'POST') {
+      try {
+        const body = await request.json();
+        const text = String(body.text || '').trim();
+        if (!text) {
+          return jsonResponse({ error: 'Missing text' }, 400, env, request);
+        }
+        const streamed = await synthesizeVoiceStream({
+          apiKey: env.ELEVENLABS_API_KEY,
+          voiceId: env.ELEVENLABS_VOICE_ID,
+          modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
+          text,
+        });
+        if (!streamed?.response?.body) {
+          return jsonResponse({ error: 'ElevenLabs stream unavailable' }, 502, env, request);
+        }
+        return new Response(streamed.response.body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'audio/mpeg',
+            'Cache-Control': 'no-store',
+            'X-ElevenLabs-Model': streamed.modelUsed,
+            ...corsHeaders(env, request),
+          },
+        });
+      } catch (err) {
+        return jsonResponse({ error: err.message || 'TTS stream failed' }, 502, env, request);
+      }
     }
 
     // Authenticated subscriber alert ingest (for StreamElements / Streamlabs / YouTube OAuth alerts)
@@ -152,12 +176,25 @@ export default {
         const videoId = url.searchParams.get('videoId') || '';
         let liveChatId = url.searchParams.get('liveChatId') || '';
         const pageToken = url.searchParams.get('pageToken') || '';
+        const now = Date.now();
 
-        if (!liveChatId) {
-          if (!videoId) {
-            return jsonResponse({ error: 'Provide videoId or liveChatId' }, 400, env, request);
+        // Refresh liveChatId (if needed) and concurrentViewers (cached every 30s)
+        let concurrentViewers = cachedViewers.videoId === videoId ? cachedViewers.count : null;
+        if (!liveChatId || (videoId && now - cachedViewers.fetchedAt >= VIEWER_CACHE_MS)) {
+          if (videoId) {
+            const meta = await getLiveStreamMeta(videoId, env.YOUTUBE_API_KEY);
+            if (!liveChatId) liveChatId = meta.liveChatId;
+            concurrentViewers = meta.concurrentViewers;
+            cachedViewers = { videoId, count: meta.concurrentViewers, fetchedAt: now };
           }
-          liveChatId = await resolveLiveChatId(videoId, env.YOUTUBE_API_KEY);
+        }
+        if (!liveChatId) {
+          return jsonResponse(
+            { error: 'Provide videoId or liveChatId (no activeLiveChatId found)' },
+            400,
+            env,
+            request
+          );
         }
 
         const polled = await pollLiveChat({
@@ -166,9 +203,7 @@ export default {
           apiKey: env.YOUTUBE_API_KEY,
         });
 
-        const now = Date.now();
-        // On first poll (!pageToken), ignore stale backlog (> 35s old) while still catching
-        // brand-new messages sent right as the page loaded; on later polls, take all new items.
+        // On first poll (!pageToken), ignore old backlog (> 35s) while keeping brand-new messages.
         const freshMessages = polled.messages.filter((m) => {
           if (m.id && seenMessageIds.has(m.id)) return false;
           if (!pageToken) {
@@ -177,28 +212,29 @@ export default {
           }
           return true;
         });
-
-        const msgsPerMin = recordChatActivity(polled.messages, now);
-        const slowChatMaxPerMin = Number(env.SLOW_CHAT_MAX_PER_MIN || 1.5);
-        const isSlowChat = msgsPerMin <= slowChatMaxPerMin;
+        markSeen(polled.messages);
 
         const queuedSubs = pendingSubscribers.splice(0, pendingSubscribers.length);
         const allMessages = [...polled.messages, ...queuedSubs];
         const replies = [];
         const flaggedTrolls = [];
-        const bigSuperchatUsd = Number(env.BIG_SUPERCHAT_USD || 20);
-        const cooldownMs = Number(env.REGULAR_CHAT_COOLDOWN_MS || 300000);
-        const mentionCooldownMs = Number(env.MENTION_COOLDOWN_MS || 15000);
 
-        const superchats = freshMessages.filter((m) => m.type === 'superchat');
+        const bigSuperchatUsd = Number(env.BIG_SUPERCHAT_USD || 20);
+        const smallRoomMaxViewers = Number(env.SMALL_ROOM_MAX_VIEWERS || 10);
+        // When concurrent viewers < 10 (or null during stream ramp-up), every @urbanmasque gets answered
+        const isSmallRoom = concurrentViewers === null || concurrentViewers < smallRoomMaxViewers;
+
+        // Sort strictly chronologically (oldest -> newest) so FIFO order is guaranteed
+        const byTimeAsc = (a, b) => msgTimestampMs(a, now) - msgTimestampMs(b, now);
+
+        const superchats = freshMessages.filter((m) => m.type === 'superchat').sort(byTimeAsc);
         const subscribers = [
           ...freshMessages.filter((m) => m.type === 'subscriber'),
           ...queuedSubs,
-        ];
-        const regularChats = freshMessages.filter((m) => m.type === 'chat');
-        const mentionChats = regularChats.filter((m) => MENTION_REGEX.test(m.text || ''));
+        ].sort(byTimeAsc);
+        const regularChats = freshMessages.filter((m) => m.type === 'chat').sort(byTimeAsc);
 
-        // 1) Process EVERY Superchat immediately (tracking repeat senders & $20+ hype tier)
+        // 1) SUPERCHATS (Priority 1, strict FIFO order received)
         for (const sc of superchats) {
           const key = sanitizeUsername(sc.author).toLowerCase();
           const repeatCount = (superchatCounts.get(key) || 0) + 1;
@@ -227,19 +263,14 @@ export default {
           }
 
           if (!result.skipReply && result.spokenText) {
-            const audioBase64 = await synthesizeVoiceBase64({
-              apiKey: env.ELEVENLABS_API_KEY,
-              voiceId: env.ELEVENLABS_VOICE_ID,
-              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
-              text: result.spokenText,
-            }).catch(() => null);
-
             replies.push({
               eventType: 'superchat',
+              priority: 1,
               isSuperchat: true,
               isSubscriber: false,
               isMention: false,
               turnToCamera: true,
+              useTtsStream: true,
               author: sc.author,
               amount: sc.amount,
               repeatCount,
@@ -247,12 +278,12 @@ export default {
               spokenText: result.spokenText,
               chatText: result.chatText || result.spokenText,
               replyText: result.spokenText,
-              audioBase64,
+              publishedAt: sc.publishedAt,
             });
           }
         }
 
-        // 2) Welcome EVERY New Subscriber / Member warmly
+        // 2) SUBSCRIBERS / MEMBERS (Priority 2, strict FIFO order received)
         for (const sub of subscribers) {
           const result = await generateAvatarReply({
             apiKey: env.GEMINI_API_KEY,
@@ -264,58 +295,106 @@ export default {
           });
 
           if (!result.skipReply && result.spokenText) {
-            const audioBase64 = await synthesizeVoiceBase64({
-              apiKey: env.ELEVENLABS_API_KEY,
-              voiceId: env.ELEVENLABS_VOICE_ID,
-              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
-              text: result.spokenText,
-            }).catch(() => null);
-
             replies.push({
               eventType: 'subscriber',
+              priority: 2,
               isSuperchat: false,
               isSubscriber: true,
               isMention: false,
               turnToCamera: true,
+              useTtsStream: true,
               author: sub.author,
               amount: sub.amount || 'NEW SUB',
               originalMessage: sub.text,
               spokenText: result.spokenText,
               chatText: result.chatText || result.spokenText,
               replyText: result.spokenText,
-              audioBase64,
+              publishedAt: sub.publishedAt,
             });
           }
         }
 
-        // 3) Slow-chat @urbanmasque spotlight: when chat averages <= ~1 msg/min, respond to
-        //    @urbanmasque chat messages just like a Superchat (camera turn + spotlight toast + voice)!
-        let handledMention = false;
-        if (
-          superchats.length === 0 &&
-          isSlowChat &&
-          mentionChats.length > 0 &&
-          now - lastMentionVoiceAt >= mentionCooldownMs
-        ) {
-          const chosen = mentionChats[mentionChats.length - 1];
-          lastMentionVoiceAt = now;
-          lastRegularVoiceAt = now;
-          handledMention = true;
+        // 3) SMALL ROOM (< 10 concurrent viewers): ALL @urbanmasque chatters get a camera-turn reply!
+        const handledMentionIds = new Set();
+        if (isSmallRoom) {
+          const mentions = regularChats.filter((m) => MENTION_REGEX.test(m.text || ''));
+          for (const mention of mentions) {
+            handledMentionIds.add(mention.id);
+            const ts = msgTimestampMs(mention, now);
+            const minuteBucket = Math.floor(ts / 60000);
+            if (minuteBucket > lastSpokenRegularMinute) {
+              lastSpokenRegularMinute = minuteBucket;
+            }
 
+            const result = await generateAvatarReply({
+              apiKey: env.GEMINI_API_KEY,
+              model: env.GEMINI_MODEL || 'gemini-flash-latest',
+              author: mention.author,
+              message: mention.text,
+              isSuperchat: false,
+              isMentionSpotlight: true,
+              bigSuperchatUsd,
+            });
+
+            if (result.isTroll) {
+              const trollEntry = {
+                username: mention.author,
+                message: mention.text,
+                reason: result.trollReason,
+                skipReply: result.skipReply,
+              };
+              flaggedTrolls.push(trollEntry);
+              ctx?.waitUntil?.(logTrollToSheet(env, trollEntry));
+            }
+
+            if (!result.skipReply && result.spokenText) {
+              replies.push({
+                eventType: 'mention',
+                priority: 3,
+                isSuperchat: false,
+                isSubscriber: false,
+                isMention: true,
+                turnToCamera: true,
+                useTtsStream: true,
+                author: mention.author,
+                amount: '@URBANMASQUE',
+                originalMessage: mention.text,
+                spokenText: result.spokenText,
+                chatText: result.chatText || result.spokenText,
+                replyText: result.spokenText,
+                publishedAt: mention.publishedAt,
+              });
+            }
+          }
+        }
+
+        // 4) REGULAR CHAT (Timestamp-based: FIRST message seen per clock minute; ignore 2nd+ in same minute)
+        for (const msg of regularChats) {
+          if (handledMentionIds.has(msg.id)) continue;
+          const ts = msgTimestampMs(msg, now);
+          const minuteBucket = Math.floor(ts / 60000);
+
+          if (minuteBucket <= lastSpokenRegularMinute) {
+            // Already read a message for this clock minute -> skip
+            continue;
+          }
+          lastSpokenRegularMinute = minuteBucket;
+
+          const isMentionInBusyRoom = MENTION_REGEX.test(msg.text || '');
           const result = await generateAvatarReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
-            author: chosen.author,
-            message: chosen.text,
+            author: msg.author,
+            message: msg.text,
             isSuperchat: false,
-            isMentionSpotlight: true,
+            isMentionSpotlight: isMentionInBusyRoom,
             bigSuperchatUsd,
           });
 
           if (result.isTroll) {
             const trollEntry = {
-              username: chosen.author,
-              message: chosen.text,
+              username: msg.author,
+              message: msg.text,
               reason: result.trollReason,
               skipReply: result.skipReply,
             };
@@ -324,82 +403,21 @@ export default {
           }
 
           if (!result.skipReply && result.spokenText) {
-            const audioBase64 = await synthesizeVoiceBase64({
-              apiKey: env.ELEVENLABS_API_KEY,
-              voiceId: env.ELEVENLABS_VOICE_ID,
-              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
-              text: result.spokenText,
-            }).catch(() => null);
-
             replies.push({
-              eventType: 'mention',
+              eventType: isMentionInBusyRoom ? 'mention' : 'chat',
+              priority: 4,
               isSuperchat: false,
               isSubscriber: false,
-              isMention: true,
-              turnToCamera: true,
-              author: chosen.author,
-              amount: '@URBANMASQUE',
-              originalMessage: chosen.text,
+              isMention: isMentionInBusyRoom,
+              turnToCamera: isMentionInBusyRoom,
+              useTtsStream: true,
+              author: msg.author,
+              amount: isMentionInBusyRoom ? '@URBANMASQUE' : null,
+              originalMessage: msg.text,
               spokenText: result.spokenText,
               chatText: result.chatText || result.spokenText,
               replyText: result.spokenText,
-              audioBase64,
-            });
-          }
-        }
-
-        // 4) Standard regular-chat cooldown reply (every ~5 minutes when no Superchat/Sub/Mention fired)
-        if (
-          !handledMention &&
-          superchats.length === 0 &&
-          subscribers.length === 0 &&
-          regularChats.length > 0 &&
-          now - lastRegularVoiceAt >= cooldownMs
-        ) {
-          const chosen = regularChats[regularChats.length - 1];
-          lastRegularVoiceAt = now;
-
-          const result = await generateAvatarReply({
-            apiKey: env.GEMINI_API_KEY,
-            model: env.GEMINI_MODEL || 'gemini-flash-latest',
-            author: chosen.author,
-            message: chosen.text,
-            isSuperchat: false,
-            bigSuperchatUsd,
-          });
-
-          if (result.isTroll) {
-            const trollEntry = {
-              username: chosen.author,
-              message: chosen.text,
-              reason: result.trollReason,
-              skipReply: result.skipReply,
-            };
-            flaggedTrolls.push(trollEntry);
-            ctx?.waitUntil?.(logTrollToSheet(env, trollEntry));
-          }
-
-          if (!result.skipReply && result.spokenText) {
-            const audioBase64 = await synthesizeVoiceBase64({
-              apiKey: env.ELEVENLABS_API_KEY,
-              voiceId: env.ELEVENLABS_VOICE_ID,
-              modelId: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
-              text: result.spokenText,
-            }).catch(() => null);
-
-            replies.push({
-              eventType: 'chat',
-              isSuperchat: false,
-              isSubscriber: false,
-              isMention: false,
-              turnToCamera: false,
-              author: chosen.author,
-              amount: null,
-              originalMessage: chosen.text,
-              spokenText: result.spokenText,
-              chatText: result.chatText || result.spokenText,
-              replyText: result.spokenText,
-              audioBase64,
+              publishedAt: msg.publishedAt,
             });
           }
         }
@@ -413,9 +431,9 @@ export default {
             replies,
             flaggedTrolls,
             chatMeta: {
-              isSlowChat,
-              msgsPerMin: Number(msgsPerMin.toFixed(2)),
-              mentionCount: mentionChats.length,
+              concurrentViewers,
+              isSmallRoom,
+              lastSpokenRegularMinute,
             },
           },
           200,
@@ -455,7 +473,7 @@ export default {
         }
         let audioBase64 = null;
         let elevenLabsError = null;
-        if (!result.skipReply && result.spokenText) {
+        if (!result.skipReply && result.spokenText && body.inlineAudio !== false) {
           try {
             audioBase64 = await synthesizeVoiceBase64({
               apiKey: env.ELEVENLABS_API_KEY,

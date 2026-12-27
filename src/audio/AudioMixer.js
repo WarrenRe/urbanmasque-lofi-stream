@@ -256,6 +256,170 @@ export class AudioMixer {
   }
 
   /**
+   * Starts the streaming ElevenLabs request immediately (can be called BEFORE the
+   * 500ms avatar camera-turn so audio chunks are already arriving when speech begins).
+   */
+  prefetchVoiceStream({ workerUrl, token, text }) {
+    if (!workerUrl || !token || !text) return null;
+    const url = `${workerUrl.replace(/\/$/, '')}/api/tts-stream`;
+    return fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({ text }),
+    }).catch((err) => {
+      console.warn('[AudioMixer] TTS stream fetch failed:', err.message);
+      return null;
+    });
+  }
+
+  /**
+   * Plays a streaming audio/mpeg Response from /api/tts-stream using MediaSource
+   * (starts playback on the very first audio chunk!) with clean decodeAudioData fallback.
+   */
+  async playVoiceStreamResponse(responsePromise) {
+    await this.init();
+    this.duckMusic(true);
+
+    try {
+      const res = await responsePromise;
+      if (!res || !res.ok || !res.body) {
+        return false;
+      }
+
+      const canStreamMse =
+        typeof window !== 'undefined' &&
+        'MediaSource' in window &&
+        typeof window.MediaSource.isTypeSupported === 'function' &&
+        window.MediaSource.isTypeSupported('audio/mpeg');
+
+      if (!canStreamMse) {
+        const buf = await res.arrayBuffer();
+        const audioBuffer = await this.ctx.decodeAudioData(buf.slice(0));
+        await new Promise((resolve) => {
+          const src = this.ctx.createBufferSource();
+          src.buffer = audioBuffer;
+          src.connect(this.voiceGain);
+          src.onended = resolve;
+          src.start(0);
+        });
+        return true;
+      }
+
+      await new Promise((resolve) => {
+        const mediaSource = new MediaSource();
+        const objectUrl = URL.createObjectURL(mediaSource);
+        const audio = new Audio();
+        audio.src = objectUrl;
+        audio.crossOrigin = 'anonymous';
+
+        let mediaNode = null;
+        try {
+          mediaNode = this.ctx.createMediaElementSource(audio);
+          mediaNode.connect(this.voiceGain);
+        } catch {
+          // Fallback: play directly if element source binding fails
+        }
+
+        let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          try {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+          } catch {
+            // ignore
+          }
+          if (mediaNode) {
+            try {
+              mediaNode.disconnect();
+            } catch {
+              // ignore
+            }
+          }
+          URL.revokeObjectURL(objectUrl);
+          resolve();
+        };
+
+        audio.onended = cleanup;
+        audio.onerror = cleanup;
+
+        // Safety cap so a stalled stream can never freeze the avatar queue
+        const safetyTimer = setTimeout(cleanup, 35000);
+        const finish = () => {
+          clearTimeout(safetyTimer);
+          cleanup();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+
+        mediaSource.addEventListener(
+          'sourceopen',
+          async () => {
+            try {
+              const sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
+              const reader = res.body.getReader();
+              let startedPlayback = false;
+
+              const appendChunk = (chunk) =>
+                new Promise((resAppend, rejAppend) => {
+                  const onEnd = () => {
+                    sourceBuffer.removeEventListener('updateend', onEnd);
+                    sourceBuffer.removeEventListener('error', onErr);
+                    resAppend();
+                  };
+                  const onErr = (e) => {
+                    sourceBuffer.removeEventListener('updateend', onEnd);
+                    sourceBuffer.removeEventListener('error', onErr);
+                    rejAppend(e);
+                  };
+                  sourceBuffer.addEventListener('updateend', onEnd);
+                  sourceBuffer.addEventListener('error', onErr);
+                  sourceBuffer.appendBuffer(chunk);
+                });
+
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0) {
+                  await appendChunk(value);
+                  if (!startedPlayback) {
+                    startedPlayback = true;
+                    audio.play().catch(() => {});
+                  }
+                }
+              }
+
+              if (mediaSource.readyState === 'open') {
+                if (sourceBuffer.updating) {
+                  await new Promise((r) => sourceBuffer.addEventListener('updateend', r, { once: true }));
+                }
+                mediaSource.endOfStream();
+              }
+              if (!startedPlayback) {
+                finish();
+              }
+            } catch (err) {
+              console.warn('[AudioMixer] MSE stream error:', err?.message || err);
+              finish();
+            }
+          },
+          { once: true }
+        );
+      });
+
+      return true;
+    } finally {
+      this.duckMusic(false);
+    }
+  }
+
+  /**
    * Plays base64-encoded MP3 audio returned by ElevenLabs via the Cloudflare Worker,
    * ducking the music automatically and feeding live amplitude to getVoiceLevel().
    */

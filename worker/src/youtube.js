@@ -1,20 +1,34 @@
 /**
- * YouTube Data API v3 Live Chat + Superchat poller (read-only API key).
+ * YouTube Data API v3 Live Chat, Superchat & Concurrent Viewer poller (read-only API key).
  */
 const YT_BASE = 'https://www.googleapis.com/youtube/v3';
 
-export async function resolveLiveChatId(videoId, apiKey) {
-  const url = `${YT_BASE}/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(apiKey)}`;
+export async function getLiveStreamMeta(videoId, apiKey) {
+  const url = `${YT_BASE}/videos?part=liveStreamingDetails&id=${encodeURIComponent(
+    videoId
+  )}&key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`YouTube videos.list failed (${res.status})`);
   }
   const data = await res.json();
-  const chatId = data?.items?.[0]?.liveStreamingDetails?.activeLiveChatId;
-  if (!chatId) {
+  const details = data?.items?.[0]?.liveStreamingDetails || {};
+  const liveChatId = details.activeLiveChatId || '';
+  const rawViewers = details.concurrentViewers;
+  const concurrentViewers =
+    rawViewers !== undefined && rawViewers !== null && rawViewers !== ''
+      ? Number(rawViewers)
+      : null;
+
+  return { liveChatId, concurrentViewers };
+}
+
+export async function resolveLiveChatId(videoId, apiKey) {
+  const { liveChatId } = await getLiveStreamMeta(videoId, apiKey);
+  if (!liveChatId) {
     throw new Error('No activeLiveChatId found for that videoId (is the stream live?)');
   }
-  return chatId;
+  return liveChatId;
 }
 
 export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
@@ -50,7 +64,11 @@ export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
         };
       }
 
-      if (type === 'newSponsorEvent' || type === 'memberMilestoneChatEvent' || type === 'membershipGiftingEvent') {
+      if (
+        type === 'newSponsorEvent' ||
+        type === 'memberMilestoneChatEvent' ||
+        type === 'membershipGiftingEvent'
+      ) {
         const detail =
           snippet.newSponsorDetails ||
           snippet.memberMilestoneChatDetails ||

@@ -174,6 +174,9 @@ async function handleAvatarSpeak(event) {
     isSubscriber: rawIsSub,
     isMention: rawIsMention,
     turnToCamera,
+    useTtsStream,
+    streamWorkerUrl,
+    streamToken: replyStreamToken,
     eventType,
     author,
     amount,
@@ -188,6 +191,19 @@ async function handleAvatarSpeak(event) {
   const isCelebration = Boolean(isSuperchat || isSubscriber || isMention || turnToCamera);
   const voiceLine = spokenText || replyText || '';
   const monitorLine = chatText || voiceLine;
+
+  // Kick off streaming ElevenLabs TTS immediately in parallel with the 500ms head-turn
+  // so first audio chunks arrive right as the avatar finishes turning to the camera!
+  const effectiveWorkerUrl = streamWorkerUrl || workerUrl;
+  const effectiveToken = replyStreamToken || streamToken;
+  const streamPromise =
+    !audioBase64 && (useTtsStream || (isLiveMode && effectiveWorkerUrl && effectiveToken))
+      ? audioMixer.prefetchVoiceStream({
+          workerUrl: effectiveWorkerUrl,
+          token: effectiveToken,
+          text: voiceLine,
+        })
+      : null;
 
   // 1) Move/turn avatar FIRST & show notification banner before speaking
   room.chatMonitor.addMessage({
@@ -239,11 +255,16 @@ async function handleAvatarSpeak(event) {
   await delay(500);
   if (seqId !== activeSpeakSeq) return;
 
-  // 2) Emote speaking visemes + play voice
+  // 2) Emote speaking visemes + stream/play voice
   const estSpeechMs = Math.max(3800, Math.min(7600, String(voiceLine).length * 58));
   avatar.startSpeech(voiceLine, estSpeechMs, isCelebration);
 
-  if (audioBase64) {
+  if (streamPromise) {
+    const streamedOk = await audioMixer.playVoiceStreamResponse(streamPromise);
+    if (!streamedOk) {
+      await audioMixer.simulateDemoSpeech(voiceLine);
+    }
+  } else if (audioBase64) {
     await audioMixer.playVoiceBase64(audioBase64);
   } else {
     await audioMixer.simulateDemoSpeech(voiceLine);
