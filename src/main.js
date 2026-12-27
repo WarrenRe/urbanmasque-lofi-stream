@@ -172,6 +172,8 @@ async function handleAvatarSpeak(event) {
   const {
     isSuperchat,
     isSubscriber: rawIsSub,
+    isMention: rawIsMention,
+    turnToCamera,
     eventType,
     author,
     amount,
@@ -182,7 +184,8 @@ async function handleAvatarSpeak(event) {
     audioBase64,
   } = event;
   const isSubscriber = Boolean(rawIsSub || eventType === 'subscriber');
-  const isCelebration = Boolean(isSuperchat || isSubscriber);
+  const isMention = Boolean(rawIsMention || eventType === 'mention');
+  const isCelebration = Boolean(isSuperchat || isSubscriber || isMention || turnToCamera);
   const voiceLine = spokenText || replyText || '';
   const monitorLine = chatText || voiceLine;
 
@@ -215,6 +218,17 @@ async function handleAvatarSpeak(event) {
       isSubscriber: true,
     });
     if (demoStatus) demoStatus.textContent = `State: Welcoming New Subscriber (${author})`;
+  } else if (isMention || turnToCamera) {
+    avatar.setState('SUPERCHAT_CAMERA');
+    room.triggerSuperchatCelebration();
+    room.chatMonitor.setStatus(`@URBANMASQUE · REPLYING TO ${author.toUpperCase()}`);
+    showEventToast({
+      author,
+      badge: '@URBANMASQUE',
+      message: originalMessage,
+      isSubscriber: false,
+    });
+    if (demoStatus) demoStatus.textContent = `State: @urbanmasque Camera Turn (${author})`;
   } else {
     avatar.setState('TALK_CHAT');
     room.chatMonitor.setStatus(`REPLYING TO ${author.toUpperCase()}`);

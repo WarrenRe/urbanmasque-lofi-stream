@@ -97,6 +97,7 @@ export async function generateAvatarReply({
   message,
   isSuperchat = false,
   isSubscriber = false,
+  isMentionSpotlight = false,
   amount = null,
   repeatCount = 1,
   bigSuperchatUsd = 20,
@@ -117,6 +118,8 @@ export async function generateAvatarReply({
     }
   } else if (isSubscriber) {
     energyDirective = `NEW SUBSCRIBER / MEMBER (${safeAuthor}) — turn to camera and thank ${safeAuthor} warmly for subscribing with zero pressure and genuine appreciation for the hangout & convo (never beg for subs).`;
+  } else if (isMentionSpotlight) {
+    energyDirective = `DIRECT @URBANMASQUE SHOUTOUT IN SLOW CHAT (${safeAuthor}) — turn to the camera, acknowledge ${safeAuthor} warmly by name, and answer their message directly like a spotlight conversation (do NOT claim they sent a paid Superchat—just appreciate the direct shoutout and chat).`;
   }
 
   const userPrompt = [

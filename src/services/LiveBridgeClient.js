@@ -69,9 +69,16 @@ export class LiveBridgeClient {
         this.onChatMessage?.(msg);
       }
 
-      // Priority: Superchats & New Subscribers first, then regular cooldown reply
+      // Priority: Superchats, New Subscribers, & slow-chat @urbanmasque mentions first
       for (const reply of data.replies || []) {
-        if (reply.isSuperchat || reply.isSubscriber || reply.eventType === 'subscriber') {
+        if (
+          reply.isSuperchat ||
+          reply.isSubscriber ||
+          reply.isMention ||
+          reply.turnToCamera ||
+          reply.eventType === 'subscriber' ||
+          reply.eventType === 'mention'
+        ) {
           this.speakQueue.unshift(reply);
         } else {
           this.speakQueue.push(reply);
@@ -80,7 +87,7 @@ export class LiveBridgeClient {
       this._drainSpeakQueue();
     } catch (err) {
       console.warn('[LiveBridgeClient] Poll error:', err.message);
-      this.onStatus?.('LIVE · RETRYING WORKER...');
+      this.onStatus?.(`LIVE · RETRY (${String(err.message || 'error').slice(0, 26)})`);
       nextDelayMs = 10000;
     }
 
