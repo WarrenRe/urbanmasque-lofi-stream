@@ -9,6 +9,10 @@ GEMINI_MODEL = "gemini-flash-latest"
 ELEVENLABS_MODEL_ID = "eleven_v4"
 SMALL_ROOM_MAX_VIEWERS = "10"
 BIG_SUPERCHAT_USD = "20"
+# Auto-detect active live stream on Warren's YouTube channel when ?videoId= is omitted:
+# Uses YOUTUBE_CHANNEL_ID if set, otherwise resolves your channel ID once from SEED_VIDEO_ID (1 quota unit).
+YOUTUBE_CHANNEL_ID = ""
+SEED_VIDEO_ID = "Y3Wi-YVfOjA"
 
 # Set secrets via CLI (NEVER commit real keys):
 #   npx wrangler secret put STREAM_ACCESS_TOKEN

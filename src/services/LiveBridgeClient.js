@@ -11,6 +11,7 @@ export class LiveBridgeClient {
   constructor({ workerUrl, token, videoId, onChatMessage, onAvatarSpeak, onStatus }) {
     this.workerUrl = (workerUrl || '').replace(/\/$/, '');
     this.token = token || '';
+    this.pinnedVideoId = videoId || '';
     this.videoId = videoId || '';
     this.onChatMessage = onChatMessage;
     this.onAvatarSpeak = onAvatarSpeak;
@@ -65,6 +66,20 @@ export class LiveBridgeClient {
       }
 
       const data = await res.json();
+      if (data.streamEnded && !this.pinnedVideoId) {
+        this.videoId = '';
+        this.liveChatId = '';
+        this.nextPageToken = '';
+      }
+      if (data.waitingForLive) {
+        this.onStatus?.('LIVE · WAITING FOR YOUTUBE STREAM...');
+        nextDelayMs = Math.max(10000, Math.min(30000, data.pollingIntervalMillis || 20000));
+        if (this.running) {
+          this.timer = setTimeout(() => this._pollOnce(), nextDelayMs);
+        }
+        return;
+      }
+      if (data.videoId && !this.videoId) this.videoId = data.videoId;
       if (data.liveChatId) this.liveChatId = data.liveChatId;
       if (data.nextPageToken) this.nextPageToken = data.nextPageToken;
       if (data.pollingIntervalMillis) {
@@ -73,6 +88,15 @@ export class LiveBridgeClient {
 
       const viewers = data.chatMeta?.concurrentViewers;
       const viewerLabel = Number.isFinite(viewers) ? ` · ${viewers} WATCHING` : '';
+      if ((data.messages?.length || 0) > 0 || (data.replies?.length || 0) > 0 || data.pollErrors?.length) {
+        console.info('[LiveBridge]', {
+          msgs: data.messages?.length || 0,
+          fresh: data.chatMeta?.freshCount ?? null,
+          replies: data.replies?.length || 0,
+          viewers,
+          errors: data.pollErrors || [],
+        });
+      }
       if (data.pollErrors?.length) {
         this.onStatus?.(`LIVE · ${String(data.pollErrors[0]).slice(0, 34)}`);
       } else {

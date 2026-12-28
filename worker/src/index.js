@@ -1,17 +1,26 @@
-import { getLiveStreamMeta, pollLiveChat } from './youtube.js';
+import {
+  getLiveStreamMeta,
+  resolveChannelId,
+  findActiveLiveVideoId,
+  pollLiveChat,
+} from './youtube.js';
 import { generateAvatarReply, sanitizeUsername } from './brain.js';
 import { synthesizeVoiceStream, synthesizeVoiceBase64 } from './elevenlabs.js';
 
 // Per-isolate state for timestamp-minute regular chat gating, repeat Superchatters,
-// live concurrent viewer cache, and subscriber webhook queue.
+// live concurrent viewer cache, auto-detected live broadcast cache, and subscriber queue.
 let lastSpokenRegularMinute = -1;
 let cachedViewers = { videoId: '', count: null, fetchedAt: 0 };
+let cachedChannelId = '';
+let cachedAutoLive = { videoId: '', liveChatId: '', checkedAt: 0 };
 const superchatCounts = new Map();
 const pendingSubscribers = [];
 const seenMessageIds = new Set();
 
 const MENTION_REGEX = /@urbanmasque/i;
 const VIEWER_CACHE_MS = 30000;
+const AUTO_LIVE_HIT_CACHE_MS = 60000;
+const AUTO_LIVE_MISS_CACHE_MS = 300000; // 5-min negative cache when offline to protect YouTube quota
 
 function corsHeaders(env, request = null) {
   const reqOrigin = request?.headers?.get('Origin') || '';
@@ -173,10 +182,62 @@ export default {
 
     if (url.pathname === '/api/poll' && request.method === 'GET') {
       try {
-        const videoId = url.searchParams.get('videoId') || '';
+        let videoId = url.searchParams.get('videoId') || '';
         let liveChatId = url.searchParams.get('liveChatId') || '';
         const pageToken = url.searchParams.get('pageToken') || '';
         const now = Date.now();
+
+        // Auto-detect active live broadcast on Warren's channel when ?videoId= is omitted
+        if (!videoId && !liveChatId) {
+          const hasHit = Boolean(cachedAutoLive.videoId && cachedAutoLive.liveChatId);
+          const ttl = hasHit ? AUTO_LIVE_HIT_CACHE_MS : AUTO_LIVE_MISS_CACHE_MS;
+          if (now - cachedAutoLive.checkedAt < ttl) {
+            videoId = cachedAutoLive.videoId;
+            liveChatId = cachedAutoLive.liveChatId;
+          } else {
+            if (!cachedChannelId) {
+              cachedChannelId = await resolveChannelId({
+                channelId: url.searchParams.get('channelId') || env.YOUTUBE_CHANNEL_ID,
+                channelHandle: url.searchParams.get('handle') || env.YOUTUBE_CHANNEL_HANDLE,
+                seedVideoId: env.SEED_VIDEO_ID,
+                apiKey: env.YOUTUBE_API_KEY,
+              });
+            }
+            if (cachedChannelId) {
+              const foundVideoId = await findActiveLiveVideoId(cachedChannelId, env.YOUTUBE_API_KEY);
+              if (foundVideoId) {
+                const meta = await getLiveStreamMeta(foundVideoId, env.YOUTUBE_API_KEY);
+                videoId = foundVideoId;
+                liveChatId = meta.liveChatId;
+                cachedViewers = { videoId, count: meta.concurrentViewers, fetchedAt: now };
+              }
+            }
+            cachedAutoLive = { videoId, liveChatId, checkedAt: now };
+          }
+
+          if (!videoId || !liveChatId) {
+            return jsonResponse(
+              {
+                waitingForLive: true,
+                videoId: '',
+                liveChatId: '',
+                nextPageToken: '',
+                pollingIntervalMillis: 20000,
+                messages: [],
+                replies: [],
+                flaggedTrolls: [],
+                chatMeta: {
+                  concurrentViewers: null,
+                  isSmallRoom: true,
+                  autoDetectChannelId: cachedChannelId || null,
+                },
+              },
+              200,
+              env,
+              request
+            );
+          }
+        }
 
         // Refresh liveChatId (if needed) and concurrentViewers (cached every 30s)
         let concurrentViewers = cachedViewers.videoId === videoId ? cachedViewers.count : null;
@@ -184,31 +245,57 @@ export default {
           if (videoId) {
             const meta = await getLiveStreamMeta(videoId, env.YOUTUBE_API_KEY);
             if (!liveChatId) liveChatId = meta.liveChatId;
+            if (!cachedChannelId && meta.channelId) cachedChannelId = meta.channelId;
             concurrentViewers = meta.concurrentViewers;
             cachedViewers = { videoId, count: meta.concurrentViewers, fetchedAt: now };
           }
         }
         if (!liveChatId) {
           return jsonResponse(
-            { error: 'Provide videoId or liveChatId (no activeLiveChatId found)' },
-            400,
+            { error: 'No activeLiveChatId found (is the stream live?)', streamEnded: true },
+            200,
             env,
             request
           );
         }
 
-        const polled = await pollLiveChat({
-          liveChatId,
-          pageToken,
-          apiKey: env.YOUTUBE_API_KEY,
-        });
+        let polled;
+        try {
+          polled = await pollLiveChat({
+            liveChatId,
+            pageToken,
+            apiKey: env.YOUTUBE_API_KEY,
+          });
+        } catch (chatErr) {
+          if (chatErr.chatEnded) {
+            cachedAutoLive = { videoId: '', liveChatId: '', checkedAt: 0 };
+            return jsonResponse(
+              {
+                streamEnded: true,
+                waitingForLive: true,
+                videoId: '',
+                liveChatId: '',
+                nextPageToken: '',
+                pollingIntervalMillis: 15000,
+                messages: [],
+                replies: [],
+                flaggedTrolls: [],
+              },
+              200,
+              env,
+              request
+            );
+          }
+          throw chatErr;
+        }
 
-        // On first poll (!pageToken), ignore old backlog (> 35s) while keeping brand-new messages.
+        // On first poll (!pageToken), ignore old backlog (> 90s) while keeping recent messages
+        // sent right around page load/refresh.
         const freshMessages = polled.messages.filter((m) => {
           if (m.id && seenMessageIds.has(m.id)) return false;
           if (!pageToken) {
             const ts = Date.parse(m.publishedAt || '');
-            return Number.isFinite(ts) && now - ts <= 35000;
+            return Number.isFinite(ts) && now - ts <= 90000;
           }
           return true;
         });
@@ -436,8 +523,23 @@ export default {
           }
         }
 
+        console.log(
+          JSON.stringify({
+            tag: 'POLL',
+            videoId,
+            hadPageToken: Boolean(pageToken),
+            polled: polled.messages.length,
+            fresh: freshMessages.length,
+            viewers: concurrentViewers,
+            isSmallRoom,
+            replies: replies.length,
+            errors: pollErrors,
+          })
+        );
+
         return jsonResponse(
           {
+            videoId,
             liveChatId,
             nextPageToken: polled.nextPageToken,
             pollingIntervalMillis: polled.pollingIntervalMillis,
