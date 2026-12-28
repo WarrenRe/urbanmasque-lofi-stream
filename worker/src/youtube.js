@@ -95,7 +95,9 @@ export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     const err = new Error(`YouTube liveChatMessages.list failed (${res.status}): ${detail}`);
     err.status = res.status;
-    err.chatEnded = res.status === 403 || res.status === 404 || /liveChatEnded|liveChatNotFound/i.test(detail);
+    err.chatEnded =
+      (res.status === 404 || /liveChatEnded|liveChatNotFound|liveChatDisabled/i.test(detail)) &&
+      !/quotaExceeded|rateLimitExceeded/i.test(detail);
     throw err;
   }
   const data = await res.json();

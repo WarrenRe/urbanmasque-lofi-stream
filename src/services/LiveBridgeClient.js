@@ -62,7 +62,8 @@ export class LiveBridgeClient {
       });
 
       if (!res.ok) {
-        throw new Error(`Worker HTTP ${res.status}`);
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || `Worker HTTP ${res.status}`);
       }
 
       const data = await res.json();
@@ -129,7 +130,7 @@ export class LiveBridgeClient {
       this._drainSpeakQueue();
     } catch (err) {
       console.warn('[LiveBridgeClient] Poll error:', err.message);
-      this.onStatus?.(`LIVE · RETRY (${String(err.message || 'error').slice(0, 26)})`);
+      this.onStatus?.(`LIVE · RETRY (${String(err.message || 'error').slice(0, 38)})`);
       nextDelayMs = 10000;
     }
 

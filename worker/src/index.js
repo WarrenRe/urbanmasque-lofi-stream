@@ -239,15 +239,22 @@ export default {
           }
         }
 
-        // Refresh liveChatId (if needed) and concurrentViewers (cached every 30s)
+        // Refresh liveChatId (if needed) and concurrentViewers (cached every 30s; non-fatal if liveChatId already known)
         let concurrentViewers = cachedViewers.videoId === videoId ? cachedViewers.count : null;
         if (!liveChatId || (videoId && now - cachedViewers.fetchedAt >= VIEWER_CACHE_MS)) {
           if (videoId) {
-            const meta = await getLiveStreamMeta(videoId, env.YOUTUBE_API_KEY);
-            if (!liveChatId) liveChatId = meta.liveChatId;
-            if (!cachedChannelId && meta.channelId) cachedChannelId = meta.channelId;
-            concurrentViewers = meta.concurrentViewers;
-            cachedViewers = { videoId, count: meta.concurrentViewers, fetchedAt: now };
+            try {
+              const meta = await getLiveStreamMeta(videoId, env.YOUTUBE_API_KEY);
+              if (!liveChatId) liveChatId = meta.liveChatId;
+              if (!cachedChannelId && meta.channelId) cachedChannelId = meta.channelId;
+              concurrentViewers = meta.concurrentViewers;
+              cachedViewers = { videoId, count: meta.concurrentViewers, fetchedAt: now };
+            } catch (metaErr) {
+              console.warn('[POLL_META_WARN]', metaErr?.message || String(metaErr));
+              // Back off viewer checks for 30s; only fail if we still don't have a liveChatId
+              cachedViewers = { videoId, count: concurrentViewers, fetchedAt: now };
+              if (!liveChatId) throw metaErr;
+            }
           }
         }
         if (!liveChatId) {
@@ -559,7 +566,8 @@ export default {
           request
         );
       } catch (err) {
-        return jsonResponse({ error: err.message || 'Poll error' }, 500, env, request);
+        console.error('[POLL_500]', err?.stack || err?.message || String(err));
+        return jsonResponse({ error: err?.message || 'Poll error' }, 500, env, request);
       }
     }
 
