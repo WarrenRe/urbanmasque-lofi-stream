@@ -73,7 +73,11 @@ export class LiveBridgeClient {
 
       const viewers = data.chatMeta?.concurrentViewers;
       const viewerLabel = Number.isFinite(viewers) ? ` · ${viewers} WATCHING` : '';
-      this.onStatus?.(`LIVE · WATCHING CHAT${viewerLabel}`);
+      if (data.pollErrors?.length) {
+        this.onStatus?.(`LIVE · ${String(data.pollErrors[0]).slice(0, 34)}`);
+      } else {
+        this.onStatus?.(`LIVE · WATCHING CHAT${viewerLabel}`);
+      }
 
       for (const msg of data.messages || []) {
         this.onChatMessage?.(msg);

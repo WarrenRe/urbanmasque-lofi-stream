@@ -246,7 +246,9 @@ async function handleAvatarSpeak(event) {
     });
     if (demoStatus) demoStatus.textContent = `State: @urbanmasque Camera Turn (${author})`;
   } else {
-    avatar.setState('TALK_CHAT');
+    // Turn over right shoulder toward camera for regular 1/min spoken chat replies too
+    // so viewers always see the avatar's face, lip-sync, and reaction when he speaks!
+    avatar.setState('SUPERCHAT_CAMERA');
     room.chatMonitor.setStatus(`REPLYING TO ${author.toUpperCase()}`);
     if (demoStatus) demoStatus.textContent = `State: Replying to ${author}`;
   }
@@ -262,6 +264,7 @@ async function handleAvatarSpeak(event) {
   if (streamPromise) {
     const streamedOk = await audioMixer.playVoiceStreamResponse(streamPromise);
     if (!streamedOk) {
+      room.chatMonitor.setStatus('LIVE · TTS FALLBACK (CHECK AUDIO/ELEVENLABS)');
       await audioMixer.simulateDemoSpeech(voiceLine);
     }
   } else if (audioBase64) {
@@ -283,6 +286,15 @@ async function handleAvatarSpeak(event) {
 
 // Mode wiring: Live OBS Bridge vs. Safe Public Demo Simulator
 if (isLiveMode) {
+  // Unlock Web Audio automatically on first click/key if opened in a regular Chrome/Edge tab
+  const unlockAudioOnce = () => {
+    audioMixer.init().then(() => {
+      if (!audioMixer.isPlaying) audioMixer.startOrNext().catch(() => {});
+    }).catch(() => {});
+  };
+  window.addEventListener('pointerdown', unlockAudioOnce, { once: true });
+  window.addEventListener('keydown', unlockAudioOnce, { once: true });
+
   // OBS Browser Source allows autoplay without gesture
   audioMixer.startOrNext().catch(() => {});
   const bridge = new LiveBridgeClient({

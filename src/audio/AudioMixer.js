@@ -76,8 +76,12 @@ export class AudioMixer {
     }
     this._buildAudioGraph();
 
+    // Never hang indefinitely on Chrome autoplay policy if AudioContext is suspended
     if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+      await Promise.race([
+        this.ctx.resume().catch(() => {}),
+        new Promise((r) => setTimeout(r, 250)),
+      ]);
     }
 
     if (!this.playlist) {
@@ -278,7 +282,8 @@ export class AudioMixer {
 
   /**
    * Plays a streaming audio/mpeg Response from /api/tts-stream using MediaSource
-   * (starts playback on the very first audio chunk!) with clean decodeAudioData fallback.
+   * (starts playback on the first audio chunk!) with automatic fallback to buffered
+   * Web Audio / HTMLAudioElement playback if MSE rejects an MP3 chunk or autoplay blocks.
    */
   async playVoiceStreamResponse(responsePromise) {
     await this.init();
@@ -287,6 +292,7 @@ export class AudioMixer {
     try {
       const res = await responsePromise;
       if (!res || !res.ok || !res.body) {
+        console.warn('[AudioMixer] /api/tts-stream returned HTTP', res?.status);
         return false;
       }
 
@@ -298,16 +304,13 @@ export class AudioMixer {
 
       if (!canStreamMse) {
         const buf = await res.arrayBuffer();
-        const audioBuffer = await this.ctx.decodeAudioData(buf.slice(0));
-        await new Promise((resolve) => {
-          const src = this.ctx.createBufferSource();
-          src.buffer = audioBuffer;
-          src.connect(this.voiceGain);
-          src.onended = resolve;
-          src.start(0);
-        });
-        return true;
+        return await this._playMp3ArrayBuffer(buf);
       }
+
+      // Collect raw chunks while streaming into MSE so if MSE fails we can immediately
+      // fall back to decodeAudioData on the exact same bytes without a second API call!
+      const collectedChunks = [];
+      let mseSucceeded = false;
 
       await new Promise((resolve) => {
         const mediaSource = new MediaSource();
@@ -315,19 +318,25 @@ export class AudioMixer {
         const audio = new Audio();
         audio.src = objectUrl;
         audio.crossOrigin = 'anonymous';
+        audio.volume = Math.min(1, this.voiceVolume);
 
         let mediaNode = null;
-        try {
-          mediaNode = this.ctx.createMediaElementSource(audio);
-          mediaNode.connect(this.voiceGain);
-        } catch {
-          // Fallback: play directly if element source binding fails
+        if (this.ctx && this.ctx.state === 'running') {
+          try {
+            mediaNode = this.ctx.createMediaElementSource(audio);
+            mediaNode.connect(this.voiceGain);
+          } catch {
+            // Play directly via HTMLAudioElement if graph binding fails
+          }
         }
 
         let settled = false;
-        const cleanup = () => {
+        let safetyTimer = null;
+        const finish = (ok) => {
           if (settled) return;
           settled = true;
+          mseSucceeded = ok;
+          if (safetyTimer) clearTimeout(safetyTimer);
           try {
             audio.pause();
             audio.removeAttribute('src');
@@ -346,17 +355,9 @@ export class AudioMixer {
           resolve();
         };
 
-        audio.onended = cleanup;
-        audio.onerror = cleanup;
-
-        // Safety cap so a stalled stream can never freeze the avatar queue
-        const safetyTimer = setTimeout(cleanup, 35000);
-        const finish = () => {
-          clearTimeout(safetyTimer);
-          cleanup();
-        };
-        audio.onended = finish;
-        audio.onerror = finish;
+        safetyTimer = setTimeout(() => finish(false), 30000);
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
 
         mediaSource.addEventListener(
           'sourceopen',
@@ -387,35 +388,103 @@ export class AudioMixer {
                 const { value, done } = await reader.read();
                 if (done) break;
                 if (value && value.byteLength > 0) {
-                  await appendChunk(value);
-                  if (!startedPlayback) {
-                    startedPlayback = true;
-                    audio.play().catch(() => {});
+                  collectedChunks.push(value);
+                  if (!settled) {
+                    await appendChunk(value);
+                    if (!startedPlayback) {
+                      startedPlayback = true;
+                      try {
+                        await audio.play();
+                      } catch (playErr) {
+                        console.warn('[AudioMixer] MSE audio.play() blocked:', playErr?.message);
+                        // Drain remaining chunks so fallback can play them
+                        while (true) {
+                          const rest = await reader.read();
+                          if (rest.done) break;
+                          if (rest.value?.byteLength) collectedChunks.push(rest.value);
+                        }
+                        finish(false);
+                        return;
+                      }
+                    }
                   }
                 }
               }
 
-              if (mediaSource.readyState === 'open') {
+              if (!settled && mediaSource.readyState === 'open') {
                 if (sourceBuffer.updating) {
-                  await new Promise((r) => sourceBuffer.addEventListener('updateend', r, { once: true }));
+                  await new Promise((r) =>
+                    sourceBuffer.addEventListener('updateend', r, { once: true })
+                  );
                 }
                 mediaSource.endOfStream();
               }
               if (!startedPlayback) {
-                finish();
+                finish(false);
               }
             } catch (err) {
-              console.warn('[AudioMixer] MSE stream error:', err?.message || err);
-              finish();
+              console.warn('[AudioMixer] MSE stream fallback triggered:', err?.message || err);
+              finish(false);
             }
           },
           { once: true }
         );
       });
 
-      return true;
+      if (mseSucceeded) return true;
+
+      // Clean fallback: play collected bytes via Web Audio decodeAudioData
+      if (collectedChunks.length > 0) {
+        const total = collectedChunks.reduce((acc, c) => acc + c.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of collectedChunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        return await this._playMp3ArrayBuffer(merged.buffer);
+      }
+
+      return false;
     } finally {
       this.duckMusic(false);
+    }
+  }
+
+  async _playMp3ArrayBuffer(arrayBuffer) {
+    try {
+      if (this.ctx && this.ctx.state === 'running') {
+        const audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
+        await new Promise((resolve) => {
+          const src = this.ctx.createBufferSource();
+          src.buffer = audioBuffer;
+          src.connect(this.voiceGain);
+          src.onended = resolve;
+          src.start(0);
+        });
+        return true;
+      }
+    } catch (err) {
+      console.warn('[AudioMixer] decodeAudioData failed, trying Blob Audio:', err?.message);
+    }
+
+    // Last-resort HTMLAudioElement playback from Blob URL
+    try {
+      const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
+      await new Promise((resolve) => {
+        const audio = new Audio(blobUrl);
+        audio.volume = Math.min(1, this.voiceVolume);
+        const done = () => {
+          URL.revokeObjectURL(blobUrl);
+          resolve();
+        };
+        audio.onended = done;
+        audio.onerror = done;
+        audio.play().catch(done);
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 

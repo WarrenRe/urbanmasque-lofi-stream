@@ -10,7 +10,7 @@ const superchatCounts = new Map();
 const pendingSubscribers = [];
 const seenMessageIds = new Set();
 
-const MENTION_REGEX = /@urbanmasque(?:\.?tv)?\b/i;
+const MENTION_REGEX = /@urbanmasque/i;
 const VIEWER_CACHE_MS = 30000;
 
 function corsHeaders(env, request = null) {
@@ -218,6 +218,16 @@ export default {
         const allMessages = [...polled.messages, ...queuedSubs];
         const replies = [];
         const flaggedTrolls = [];
+        const pollErrors = [];
+
+        const safeGenerateReply = async (opts) => {
+          try {
+            return await generateAvatarReply(opts);
+          } catch (err) {
+            pollErrors.push(`Gemini: ${err?.message || 'error'}`);
+            return null;
+          }
+        };
 
         const bigSuperchatUsd = Number(env.BIG_SUPERCHAT_USD || 20);
         const smallRoomMaxViewers = Number(env.SMALL_ROOM_MAX_VIEWERS || 10);
@@ -240,7 +250,7 @@ export default {
           const repeatCount = (superchatCounts.get(key) || 0) + 1;
           superchatCounts.set(key, repeatCount);
 
-          const result = await generateAvatarReply({
+          const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
             author: sc.author,
@@ -250,6 +260,7 @@ export default {
             repeatCount,
             bigSuperchatUsd,
           });
+          if (!result) continue;
 
           if (result.isTroll) {
             const trollEntry = {
@@ -285,7 +296,7 @@ export default {
 
         // 2) SUBSCRIBERS / MEMBERS (Priority 2, strict FIFO order received)
         for (const sub of subscribers) {
-          const result = await generateAvatarReply({
+          const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
             author: sub.author,
@@ -293,6 +304,7 @@ export default {
             isSubscriber: true,
             bigSuperchatUsd,
           });
+          if (!result) continue;
 
           if (!result.skipReply && result.spokenText) {
             replies.push({
@@ -326,7 +338,7 @@ export default {
               lastSpokenRegularMinute = minuteBucket;
             }
 
-            const result = await generateAvatarReply({
+            const result = await safeGenerateReply({
               apiKey: env.GEMINI_API_KEY,
               model: env.GEMINI_MODEL || 'gemini-flash-latest',
               author: mention.author,
@@ -335,6 +347,7 @@ export default {
               isMentionSpotlight: true,
               bigSuperchatUsd,
             });
+            if (!result) continue;
 
             if (result.isTroll) {
               const trollEntry = {
@@ -381,7 +394,7 @@ export default {
           lastSpokenRegularMinute = minuteBucket;
 
           const isMentionInBusyRoom = MENTION_REGEX.test(msg.text || '');
-          const result = await generateAvatarReply({
+          const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
             author: msg.author,
@@ -390,6 +403,7 @@ export default {
             isMentionSpotlight: isMentionInBusyRoom,
             bigSuperchatUsd,
           });
+          if (!result) continue;
 
           if (result.isTroll) {
             const trollEntry = {
@@ -409,7 +423,7 @@ export default {
               isSuperchat: false,
               isSubscriber: false,
               isMention: isMentionInBusyRoom,
-              turnToCamera: isMentionInBusyRoom,
+              turnToCamera: true,
               useTtsStream: true,
               author: msg.author,
               amount: isMentionInBusyRoom ? '@URBANMASQUE' : null,
@@ -430,10 +444,12 @@ export default {
             messages: allMessages,
             replies,
             flaggedTrolls,
+            pollErrors,
             chatMeta: {
               concurrentViewers,
               isSmallRoom,
               lastSpokenRegularMinute,
+              freshCount: freshMessages.length,
             },
           },
           200,
