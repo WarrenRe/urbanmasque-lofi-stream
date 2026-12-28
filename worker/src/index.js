@@ -18,9 +18,12 @@ const pendingSubscribers = [];
 const seenMessageIds = new Set();
 
 const MENTION_REGEX = /@urbanmasque/i;
-const VIEWER_CACHE_MS = 30000;
+const VIEWER_CACHE_MS = 120000;
+const MIN_POLL_INTERVAL_MS = 12000;
 const AUTO_LIVE_HIT_CACHE_MS = 60000;
 const AUTO_LIVE_MISS_CACHE_MS = 300000; // 5-min negative cache when offline to protect YouTube quota
+
+let lastGeminiError = { msg: '', at: 0 };
 
 function corsHeaders(env, request = null) {
   const reqOrigin = request?.headers?.get('Origin') || '';
@@ -53,9 +56,12 @@ function jsonResponse(body, status, env, request = null) {
 }
 
 function isAuthorized(request, env) {
-  if (!env.STREAM_ACCESS_TOKEN) return false;
-  const auth = request.headers.get('Authorization') || '';
-  return auth === `Bearer ${env.STREAM_ACCESS_TOKEN}`;
+  const expected = String(env.STREAM_ACCESS_TOKEN || '').trim();
+  if (!expected) return false;
+  const auth = String(request.headers.get('Authorization') || '').trim();
+  if (!auth.startsWith('Bearer ')) return false;
+  const provided = auth.slice(7).trim();
+  return provided === expected;
 }
 
 function markSeen(messages) {
@@ -296,16 +302,19 @@ export default {
           throw chatErr;
         }
 
-        // On first poll (!pageToken), ignore old backlog (> 90s) while keeping recent messages
-        // sent right around page load/refresh.
-        const freshMessages = polled.messages.filter((m) => {
+        // On first poll (!pageToken), ignore ancient backlog (> 5 min) while answering
+        // recent messages sent during page load/reconnect (capped to the latest 1 on cold start).
+        let freshMessages = polled.messages.filter((m) => {
           if (m.id && seenMessageIds.has(m.id)) return false;
           if (!pageToken) {
             const ts = Date.parse(m.publishedAt || '');
-            return Number.isFinite(ts) && now - ts <= 90000;
+            return Number.isFinite(ts) && now - ts <= 300000;
           }
           return true;
         });
+        if (!pageToken && freshMessages.length > 1) {
+          freshMessages = [freshMessages[freshMessages.length - 1]];
+        }
         markSeen(polled.messages);
 
         const queuedSubs = pendingSubscribers.splice(0, pendingSubscribers.length);
@@ -313,13 +322,29 @@ export default {
         const replies = [];
         const flaggedTrolls = [];
         const pollErrors = [];
+        if (lastGeminiError.msg && now - lastGeminiError.at < 45000) {
+          pollErrors.push(lastGeminiError.msg);
+        }
 
         const safeGenerateReply = async (opts) => {
           try {
             return await generateAvatarReply(opts);
           } catch (err) {
-            pollErrors.push(`Gemini: ${err?.message || 'error'}`);
-            return null;
+            const msg = `Gemini: ${err?.message || 'error'}`;
+            lastGeminiError = { msg, at: Date.now() };
+            pollErrors.push(msg);
+            const who = sanitizeUsername(opts.author);
+            return {
+              spokenText: opts.isSuperchat
+                ? `[soft chuckle] Yo ${who}, much love for the Superchat! Appreciate you hanging out in the room tonight.`
+                : opts.isSubscriber
+                  ? `[soft chuckle] Yo ${who}, big thanks for subscribing and hanging out with us tonight.`
+                  : `[soft chuckle] Yo ${who}, I see you in the chat! Appreciate you hanging out tonight.`,
+              chatText: `yo ${who}, i see u in chat! appreciate u hanging out tonight`,
+              isTroll: false,
+              trollReason: '',
+              skipReply: false,
+            };
           }
         };
 
@@ -549,7 +574,7 @@ export default {
             videoId,
             liveChatId,
             nextPageToken: polled.nextPageToken,
-            pollingIntervalMillis: polled.pollingIntervalMillis,
+            pollingIntervalMillis: Math.max(MIN_POLL_INTERVAL_MS, polled.pollingIntervalMillis || MIN_POLL_INTERVAL_MS),
             messages: allMessages,
             replies,
             flaggedTrolls,

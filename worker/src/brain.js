@@ -150,7 +150,7 @@ export async function generateAvatarReply({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: payload,
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(18000),
     });
   };
 

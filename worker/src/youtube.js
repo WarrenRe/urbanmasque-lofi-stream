@@ -4,13 +4,26 @@
  */
 const YT_BASE = 'https://www.googleapis.com/youtube/v3';
 
+function extractYtErrorReason(rawText) {
+  try {
+    const parsed = JSON.parse(rawText);
+    const reason = parsed?.error?.errors?.[0]?.reason || '';
+    const msg = parsed?.error?.message || '';
+    return reason ? `${reason}${msg ? ` - ${msg}` : ''}` : msg;
+  } catch {
+    return String(rawText || '').replace(/\s+/g, ' ').trim();
+  }
+}
+
 export async function getLiveStreamMeta(videoId, apiKey) {
+  const cleanKey = String(apiKey || '').trim();
   const url = `${YT_BASE}/videos?part=snippet,liveStreamingDetails&id=${encodeURIComponent(
-    videoId
-  )}&key=${encodeURIComponent(apiKey)}`;
+    String(videoId || '').trim()
+  )}&key=${encodeURIComponent(cleanKey)}`;
   const res = await fetch(url);
   if (!res.ok) {
-    throw new Error(`YouTube videos.list failed (${res.status})`);
+    const detail = extractYtErrorReason(await res.text().catch(() => '')).slice(0, 140);
+    throw new Error(`YouTube videos.list (${res.status}): ${detail}`);
   }
   const data = await res.json();
   const item = data?.items?.[0] || {};
@@ -82,22 +95,24 @@ export async function resolveLiveChatId(videoId, apiKey) {
 }
 
 export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
+  const cleanKey = String(apiKey || '').trim();
   const qs = new URLSearchParams({
     liveChatId,
     part: 'snippet,authorDetails',
     maxResults: '50',
-    key: apiKey,
+    key: cleanKey,
   });
   if (pageToken) qs.set('pageToken', pageToken);
 
   const res = await fetch(`${YT_BASE}/liveChat/messages?${qs.toString()}`);
   if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 200);
-    const err = new Error(`YouTube liveChatMessages.list failed (${res.status}): ${detail}`);
+    const raw = await res.text().catch(() => '');
+    const detail = extractYtErrorReason(raw).slice(0, 140);
+    const err = new Error(`liveChatMessages (${res.status}): ${detail}`);
     err.status = res.status;
     err.chatEnded =
-      (res.status === 404 || /liveChatEnded|liveChatNotFound|liveChatDisabled/i.test(detail)) &&
-      !/quotaExceeded|rateLimitExceeded/i.test(detail);
+      (res.status === 404 || /liveChatEnded|liveChatNotFound|liveChatDisabled/i.test(raw)) &&
+      !/quotaExceeded|rateLimitExceeded/i.test(raw);
     throw err;
   }
   const data = await res.json();

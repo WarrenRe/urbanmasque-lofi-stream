@@ -4,7 +4,7 @@
 - **Repository:** `https://github.com/WarrenRe/urbanmasque-lofi-stream`
 - **Live Demo URL:** `https://warrenre.github.io/urbanmasque-lofi-stream/`
 - **Live Cloudflare Worker:** `https://urbanmasque-lofi-worker.warrencreid.workers.dev`
-- **Status:** `Phase 4 Near Complete — GitHub Pages & Cloudflare Worker Live; Ready for Encrypted API Secrets & OBS Test`
+- **Status:** `Phase 4 Complete — LIVE ON AIR (GitHub Pages + Cloudflare Worker + YouTube Live Chat + Gemini Flash + ElevenLabs v4 + OBS Studio)`
 - **Created:** 2026-12-27
 - **Last Updated:** 2026-12-27 (v0.6.4 Ready for Phase 4 Deployment)
 
@@ -139,7 +139,7 @@ urbanmasque-lofi-stream/
 - [x] Initialize public GitHub repo (`WarrenRe/urbanmasque-lofi-stream`) + push to `main` + enable GitHub Pages auto-deploy
 - [x] Deploy Cloudflare Worker (`https://urbanmasque-lofi-worker.warrencreid.workers.dev`)
 - [x] Configure encrypted Cloudflare Worker secrets (`STREAM_ACCESS_TOKEN`, `YOUTUBE_API_KEY`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`) via `npx wrangler secret put`
-- [ ] Set up OBS Studio scene stack (`?mode=live&capture=tab&...` for 1-click exact 3D `midjourney.tv` monitor tilt via Window Capture) & run live YouTube unlisted test stream
+- [x] Set up OBS Studio scene stack (`?mode=live` Browser Source + `midjourney.tv` layer) & verified live YouTube connection (`LIVE · WATCHING CHAT`)
 
 ### Future Enhancements (Post-Launch)
 - Alternate mock-room dissolve transition scene for idle breaks
