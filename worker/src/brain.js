@@ -89,7 +89,7 @@ FEW-SHOT EXAMPLES IN WARREN'S EXACT VOICE:
    -> {"spokenText":"[excited] Whoa, twenty-five dollars?! [woo] Let's gooo CyberJazz88, [laughs] no cap I seriously appreciate you! Hit me up on Instagram at urbanmasque.tv anytime.","chatText":"WHOA $25?! lets gooo CyberJazz88, fr fr appreciate u!! dm me @urbanmasque.tv anytime","isTroll":false,"trollReason":"","skipReply":false}
 `.trim();
 
-let cachedWorkingModel = null;
+let cachedWorkingConfig = null; // { model, thinkingMode }
 
 export async function generateAvatarReply({
   apiKey,
@@ -108,7 +108,8 @@ export async function generateAvatarReply({
   const { text: safeMsg, flaggedInjection } = sanitizeViewerInput(message);
   const usd = parseSuperchatAmount(amount);
 
-  let energyDirective = 'Regular live chat message — chill, concise, conversational.';
+  let energyDirective =
+    'Regular live chat message — ALWAYS answer the viewer\'s specific question or comment directly and personally (never give a generic greeting that ignores what they asked!), chill and concise in 1-2 sentences.';
   if (isSuperchat) {
     if (usd >= bigSuperchatUsd) {
       energyDirective = `BIG SUPERCHAT (${amount}, >= $${bigSuperchatUsd}) — show genuine surprise, shock, and hype scaled to the amount (natural "Whoa!" / "let's gooo" / "no cap" energy while still sounding authentically like Warren), thank ${safeAuthor} by name, and answer their message.`;
@@ -131,17 +132,25 @@ export async function generateAvatarReply({
     .filter(Boolean)
     .join('\n');
 
-  const payload = JSON.stringify({
-    systemInstruction: { parts: [{ text: PERSONA_SYSTEM_PROMPT }] },
-    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    generationConfig: {
+  const buildPayload = (thinkingMode) => {
+    const genCfg = {
       temperature: 0.78,
-      maxOutputTokens: 700,
+      maxOutputTokens: thinkingMode === 'budget0' ? 450 : 1024,
       responseMimeType: 'application/json',
-    },
-  });
+    };
+    if (thinkingMode === 'budget0') {
+      genCfg.thinkingConfig = { thinkingBudget: 0 };
+    } else if (thinkingMode === 'low') {
+      genCfg.thinkingConfig = { thinkingLevel: 'LOW' };
+    }
+    return JSON.stringify({
+      systemInstruction: { parts: [{ text: PERSONA_SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      generationConfig: genCfg,
+    });
+  };
 
-  const callModel = async (modelId) => {
+  const callModel = async (modelId, thinkingMode = 'low', timeoutMs = 15000) => {
     const cleanId = String(modelId || '').trim().replace(/^models\//, '');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       cleanId
@@ -149,17 +158,83 @@ export async function generateAvatarReply({
     return fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: payload,
-      signal: AbortSignal.timeout(18000),
+      body: buildPayload(thinkingMode),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   };
 
-  // 1) Try cached working model or configured alias first (1 fast hop!)
-  let usedModel = cachedWorkingModel || model || 'gemini-flash-latest';
-  let res = await callModel(usedModel);
+  const tryWithThinkingFallback = async (modelId, preferredModes, timeoutMs = 15000) => {
+    let lastRes = null;
+    let lastMode = preferredModes[0];
+    for (const mode of preferredModes) {
+      lastMode = mode;
+      const r = await callModel(modelId, mode, timeoutMs);
+      lastRes = r;
+      if (r.status !== 400) return { res: r, mode };
+      const bodyPreview = await r.clone().text().catch(() => '');
+      // Stop immediately on non-thinking 400s like invalid API key
+      if (!/thinking|budget|level|unknown name|invalid value/i.test(bodyPreview)) {
+        return { res: r, mode };
+      }
+    }
+    return { res: lastRes, mode: lastMode };
+  };
+
+  // 1) Try cached working {model, thinkingMode} first (1 fast hop!),
+  //    otherwise start with LOW thinking level (Gemini 3/4) -> budget0 (Gemini 2.5) -> none.
+  let usedModel = cachedWorkingConfig?.model || model || 'gemini-flash-latest';
+  let usedMode = cachedWorkingConfig?.thinkingMode || 'low';
+  const modeOrder = cachedWorkingConfig
+    ? [usedMode, ...['low', 'budget0', 'none'].filter((m) => m !== usedMode)]
+    : ['low', 'budget0', 'none'];
+
+  let res = null;
+  try {
+    const attempt = await tryWithThinkingFallback(usedModel, modeOrder, 15000);
+    res = attempt.res;
+    usedMode = attempt.mode;
+  } catch (timeoutErr) {
+    // Fast fallback to flash-lite if primary Flash timed out
+    usedModel = 'gemini-flash-lite-latest';
+    const liteAttempt = await tryWithThinkingFallback(usedModel, ['none', 'budget0', 'low'], 14000);
+    res = liteAttempt.res;
+    usedMode = liteAttempt.mode;
+  }
+
+  // 1b) On transient overload / rate-limit (429, 500, 502, 503, 504), immediately try fallback Flash models
+  const isTransient = (r) => r && [429, 500, 502, 503, 504].includes(r.status);
+  if (isTransient(res)) {
+    const fallbackChain = [
+      'gemini-flash-lite-latest',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash',
+      'gemini-3.6-flash',
+    ].filter((n) => n !== usedModel);
+
+    for (const candidate of fallbackChain) {
+      try {
+        const fbAttempt = await tryWithThinkingFallback(candidate, ['low', 'budget0', 'none'], 12000);
+        if (fbAttempt.res.ok) {
+          usedModel = candidate;
+          res = fbAttempt.res;
+          usedMode = fbAttempt.mode;
+          break;
+        }
+        // Keep last non-404 response for clearer diagnostics if everything fails
+        if (fbAttempt.res.status !== 404) {
+          usedModel = candidate;
+          res = fbAttempt.res;
+          usedMode = fbAttempt.mode;
+        }
+      } catch {
+        // try next model in fallback chain
+      }
+    }
+  }
 
   // 2) On 404, immediately query models.list once to pick the exact live Flash model on this API key
-  if (res.status === 404) {
+  if (res && res.status === 404) {
     const listRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
       { signal: AbortSignal.timeout(8000) }
@@ -180,17 +255,28 @@ export async function generateAvatarReply({
         flashModels[flashModels.length - 1];
       if (preferred) {
         usedModel = preferred;
-        res = await callModel(usedModel);
+        const discAttempt = await tryWithThinkingFallback(usedModel, ['low', 'budget0', 'none'], 15000);
+        res = discAttempt.res;
+        usedMode = discAttempt.mode;
       }
     }
   }
 
   if (!res || !res.ok) {
-    const errSnippet = res ? (await res.text().catch(() => '')).slice(0, 220) : 'No response';
-    throw new Error(`Gemini API error (${res?.status || 'network'}) on ${usedModel}: ${errSnippet}`);
+    const rawErr = res ? await res.text().catch(() => '') : '';
+    let shortReason = rawErr.slice(0, 120);
+    try {
+      const ej = JSON.parse(rawErr);
+      const st = ej?.error?.status || '';
+      const msg = ej?.error?.message || '';
+      shortReason = `${st ? `${st} ` : ''}${msg}`.trim().slice(0, 140);
+    } catch {
+      // keep raw snippet
+    }
+    throw new Error(`${res?.status || 'NET'} ${shortReason || usedModel}`);
   }
 
-  cachedWorkingModel = usedModel;
+  cachedWorkingConfig = { model: usedModel, thinkingMode: usedMode };
   const data = await res.json();
   const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 
@@ -208,7 +294,8 @@ export async function generateAvatarReply({
   });
 
   try {
-    const rawParsed = JSON.parse(rawJson);
+    const jsonText = (rawJson.match(/\{[\s\S]*\}/) || [rawJson])[0];
+    const rawParsed = JSON.parse(jsonText);
     const parsed = Array.isArray(rawParsed) ? rawParsed[0] || {} : rawParsed || {};
     const skipReply = Boolean(parsed.skipReply);
     const spokenText = skipReply

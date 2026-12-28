@@ -122,6 +122,7 @@ export default {
           smallRoomMaxViewers: Number(env.SMALL_ROOM_MAX_VIEWERS || 10),
           bigSuperchatUsd: Number(env.BIG_SUPERCHAT_USD || 20),
           trollSheetConfigured: Boolean(env.TROLL_WEBHOOK_URL),
+          lastGeminiError: lastGeminiError.msg || null,
         },
         200,
         env,
@@ -328,7 +329,9 @@ export default {
 
         const safeGenerateReply = async (opts) => {
           try {
-            return await generateAvatarReply(opts);
+            const reply = await generateAvatarReply(opts);
+            lastGeminiError = { msg: '', at: 0 };
+            return reply;
           } catch (err) {
             const msg = `Gemini: ${err?.message || 'error'}`;
             lastGeminiError = { msg, at: Date.now() };
