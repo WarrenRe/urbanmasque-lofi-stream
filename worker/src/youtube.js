@@ -121,12 +121,14 @@ export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
     .map((item) => {
       const snippet = item.snippet || {};
       const author = item.authorDetails?.displayName || 'Viewer';
+      const channelId = item.authorDetails?.channelId || '';
       const type = snippet.type;
 
       if (type === 'superChatEvent' || type === 'superStickerEvent') {
         const sc = snippet.superChatDetails || snippet.superStickerDetails || {};
         return {
           id: item.id,
+          channelId,
           author,
           text: sc.userComment || snippet.displayMessage || 'Sent a Superchat!',
           amount: sc.amountDisplayString || '$5.00',
@@ -147,6 +149,7 @@ export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
           {};
         return {
           id: item.id,
+          channelId,
           author,
           text:
             detail.userComment ||
@@ -161,6 +164,7 @@ export async function pollLiveChat({ liveChatId, pageToken, apiKey }) {
       if (type === 'textMessageEvent') {
         return {
           id: item.id,
+          channelId,
           author,
           text: snippet.displayMessage || '',
           amount: null,

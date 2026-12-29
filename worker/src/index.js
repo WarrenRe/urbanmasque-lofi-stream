@@ -6,6 +6,12 @@ import {
 } from './youtube.js';
 import { generateAvatarReply, sanitizeUsername } from './brain.js';
 import { synthesizeVoiceStream, synthesizeVoiceBase64 } from './elevenlabs.js';
+import {
+  warmViewerMemory,
+  buildCompactViewerContext,
+  recordViewerInteraction,
+  getViewerMemoryStats,
+} from './memory.js';
 
 // Per-isolate state for timestamp-minute regular chat gating, repeat Superchatters,
 // live concurrent viewer cache, auto-detected live broadcast cache, and subscriber queue.
@@ -18,12 +24,25 @@ const pendingSubscribers = [];
 const seenMessageIds = new Set();
 
 const MENTION_REGEX = /@urbanmasque/i;
-const VIEWER_CACHE_MS = 120000;
-const MIN_POLL_INTERVAL_MS = 12000;
+const VIEWER_CACHE_MS = 300000;          // Refresh concurrent viewers every 5 min (saves quota)
+const POLL_ACTIVE_MS = 12000;            // 12s while chat is active (message in last 3 min)
+const POLL_QUIET_MS = 25000;             // 25s after 3 min quiet (~720 units/hr)
+const POLL_DEEP_IDLE_MS = 45000;         // 45s after 10 min quiet (~400 units/hr -> 24h+ on free 10k key!)
 const AUTO_LIVE_HIT_CACHE_MS = 60000;
-const AUTO_LIVE_MISS_CACHE_MS = 300000; // 5-min negative cache when offline to protect YouTube quota
+const AUTO_LIVE_MISS_CACHE_MS = 900000;  // 15-min offline negative cache (protects search.list 100-unit calls!)
+const QUOTA_BACKOFF_MS = 600000;         // 10-min circuit breaker on quotaExceeded
 
 let lastGeminiError = { msg: '', at: 0 };
+let lastYtPoll = { at: 0, liveChatId: '', nextPageToken: '', videoId: '' };
+let lastChatActivityAt = 0;
+let ytQuotaPausedUntil = 0;
+
+function getAdaptivePollMs(now) {
+  const quietMs = lastChatActivityAt ? now - lastChatActivityAt : 11 * 60 * 1000;
+  if (quietMs < 3 * 60 * 1000) return POLL_ACTIVE_MS;
+  if (quietMs < 10 * 60 * 1000) return POLL_QUIET_MS;
+  return POLL_DEEP_IDLE_MS;
+}
 
 function corsHeaders(env, request = null) {
   const reqOrigin = request?.headers?.get('Origin') || '';
@@ -122,6 +141,10 @@ export default {
           smallRoomMaxViewers: Number(env.SMALL_ROOM_MAX_VIEWERS || 10),
           bigSuperchatUsd: Number(env.BIG_SUPERCHAT_USD || 20),
           trollSheetConfigured: Boolean(env.TROLL_WEBHOOK_URL),
+          memorySheetConfigured: Boolean(env.MEMORY_WEBHOOK_URL),
+          viewerMemory: getViewerMemoryStats(),
+          ytAdaptivePollMs: getAdaptivePollMs(Date.now()),
+          ytQuotaPaused: Date.now() < ytQuotaPausedUntil,
           lastGeminiError: lastGeminiError.msg || null,
         },
         200,
@@ -193,6 +216,54 @@ export default {
         let liveChatId = url.searchParams.get('liveChatId') || '';
         const pageToken = url.searchParams.get('pageToken') || '';
         const now = Date.now();
+
+        // Quota-exceeded circuit breaker: stop hammering YouTube for 10 min after a 403 quota error
+        if (now < ytQuotaPausedUntil) {
+          const minsLeft = Math.max(1, Math.ceil((ytQuotaPausedUntil - now) / 60000));
+          return jsonResponse(
+            {
+              videoId: videoId || lastYtPoll.videoId,
+              liveChatId: liveChatId || lastYtPoll.liveChatId,
+              nextPageToken: pageToken || lastYtPoll.nextPageToken,
+              pollingIntervalMillis: 20000,
+              quotaPaused: true,
+              messages: [],
+              replies: [],
+              flaggedTrolls: [],
+              pollErrors: [`YT quota paused (~${minsLeft}m retry)`],
+            },
+            200,
+            env,
+            request
+          );
+        }
+
+        // Server-side adaptive throttle & multi-tab dedup gate:
+        // Never hits YouTube twice inside the adaptive window even if Chrome + OBS are both open!
+        const adaptiveMs = getAdaptivePollMs(now);
+        const sameChat = !liveChatId || !lastYtPoll.liveChatId || liveChatId === lastYtPoll.liveChatId;
+        if (lastYtPoll.at > 0 && sameChat && now - lastYtPoll.at < adaptiveMs) {
+          return jsonResponse(
+            {
+              videoId: videoId || lastYtPoll.videoId,
+              liveChatId: liveChatId || lastYtPoll.liveChatId,
+              nextPageToken: pageToken || lastYtPoll.nextPageToken,
+              pollingIntervalMillis: Math.min(20000, Math.max(8000, adaptiveMs - (now - lastYtPoll.at))),
+              throttled: true,
+              messages: [],
+              replies: [],
+              flaggedTrolls: [],
+              chatMeta: {
+                concurrentViewers: cachedViewers.count,
+                isSmallRoom: cachedViewers.count === null || cachedViewers.count < Number(env.SMALL_ROOM_MAX_VIEWERS || 10),
+                adaptivePollMs: adaptiveMs,
+              },
+            },
+            200,
+            env,
+            request
+          );
+        }
 
         // Auto-detect active live broadcast on Warren's channel when ?videoId= is omitted
         if (!videoId && !liveChatId) {
@@ -280,7 +351,17 @@ export default {
             pageToken,
             apiKey: env.YOUTUBE_API_KEY,
           });
+          lastYtPoll = {
+            at: now,
+            videoId,
+            liveChatId,
+            nextPageToken: polled.nextPageToken || pageToken,
+          };
+          ytQuotaPausedUntil = 0;
         } catch (chatErr) {
+          if (/quotaExceeded|dailyLimitExceeded/i.test(chatErr?.message || '')) {
+            ytQuotaPausedUntil = now + QUOTA_BACKOFF_MS;
+          }
           if (chatErr.chatEnded) {
             cachedAutoLive = { videoId: '', liveChatId: '', checkedAt: 0 };
             return jsonResponse(
@@ -316,6 +397,9 @@ export default {
         if (!pageToken && freshMessages.length > 1) {
           freshMessages = [freshMessages[freshMessages.length - 1]];
         }
+        if (freshMessages.length > 0) {
+          lastChatActivityAt = now;
+        }
         markSeen(polled.messages);
 
         const queuedSubs = pendingSubscribers.splice(0, pendingSubscribers.length);
@@ -329,7 +413,15 @@ export default {
 
         const safeGenerateReply = async (opts) => {
           try {
-            const reply = await generateAvatarReply(opts);
+            const viewerMemoryContext = buildCompactViewerContext({
+              channelId: opts.channelId,
+              username: opts.author,
+              now,
+            });
+            const reply = await generateAvatarReply({
+              ...opts,
+              viewerMemoryContext,
+            });
             lastGeminiError = { msg: '', at: 0 };
             return reply;
           } catch (err) {
@@ -366,6 +458,26 @@ export default {
         ].sort(byTimeAsc);
         const regularChats = freshMessages.filter((m) => m.type === 'chat').sort(byTimeAsc);
 
+        // Non-blocking warm-up of Google Sheets Viewer Memory cache (max 1x per 5 min)
+        ctx?.waitUntil?.(warmViewerMemory(env));
+
+        const persistMemory = (msg, result, eventType) => {
+          if (!result || result.skipReply || !result.spokenText || result.isTroll) return;
+          ctx?.waitUntil?.(
+            recordViewerInteraction(env, {
+              videoId,
+              channelId: msg.channelId || '',
+              username: msg.author || 'Viewer',
+              eventType,
+              viewerMessage: msg.text || '',
+              avatarReply: result.chatText || result.spokenText || '',
+              preferredName: result.preferredName || null,
+              memoryUpdate: result.memoryUpdate || null,
+              timestamp: msg.publishedAt || new Date().toISOString(),
+            })
+          );
+        };
+
         // 1) SUPERCHATS (Priority 1, strict FIFO order received)
         for (const sc of superchats) {
           const key = sanitizeUsername(sc.author).toLowerCase();
@@ -375,6 +487,7 @@ export default {
           const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
+            channelId: sc.channelId || '',
             author: sc.author,
             message: sc.text,
             isSuperchat: true,
@@ -396,6 +509,7 @@ export default {
           }
 
           if (!result.skipReply && result.spokenText) {
+            persistMemory(sc, result, 'superchat');
             replies.push({
               eventType: 'superchat',
               priority: 1,
@@ -421,6 +535,7 @@ export default {
           const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
+            channelId: sub.channelId || '',
             author: sub.author,
             message: sub.text,
             isSubscriber: true,
@@ -429,6 +544,7 @@ export default {
           if (!result) continue;
 
           if (!result.skipReply && result.spokenText) {
+            persistMemory(sub, result, 'subscriber');
             replies.push({
               eventType: 'subscriber',
               priority: 2,
@@ -463,6 +579,7 @@ export default {
             const result = await safeGenerateReply({
               apiKey: env.GEMINI_API_KEY,
               model: env.GEMINI_MODEL || 'gemini-flash-latest',
+              channelId: mention.channelId || '',
               author: mention.author,
               message: mention.text,
               isSuperchat: false,
@@ -483,6 +600,7 @@ export default {
             }
 
             if (!result.skipReply && result.spokenText) {
+              persistMemory(mention, result, 'mention');
               replies.push({
                 eventType: 'mention',
                 priority: 3,
@@ -519,6 +637,7 @@ export default {
           const result = await safeGenerateReply({
             apiKey: env.GEMINI_API_KEY,
             model: env.GEMINI_MODEL || 'gemini-flash-latest',
+            channelId: msg.channelId || '',
             author: msg.author,
             message: msg.text,
             isSuperchat: false,
@@ -539,6 +658,7 @@ export default {
           }
 
           if (!result.skipReply && result.spokenText) {
+            persistMemory(msg, result, isMentionInBusyRoom ? 'mention' : 'chat');
             replies.push({
               eventType: isMentionInBusyRoom ? 'mention' : 'chat',
               priority: 4,
@@ -577,7 +697,7 @@ export default {
             videoId,
             liveChatId,
             nextPageToken: polled.nextPageToken,
-            pollingIntervalMillis: Math.max(MIN_POLL_INTERVAL_MS, polled.pollingIntervalMillis || MIN_POLL_INTERVAL_MS),
+            pollingIntervalMillis: Math.min(20000, Math.max(POLL_ACTIVE_MS, getAdaptivePollMs(now))),
             messages: allMessages,
             replies,
             flaggedTrolls,
