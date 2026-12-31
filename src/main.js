@@ -253,24 +253,45 @@ async function handleAvatarSpeak(event) {
     if (demoStatus) demoStatus.textContent = `State: Replying to ${author}`;
   }
 
-  // Wait 0.5s so avatar completes its turn/posture shift before emoting & speaking
-  await delay(500);
-  if (seqId !== activeSpeakSeq) return;
-
-  // 2) Emote speaking visemes + stream/play voice
+  // Wait for BOTH the 0.5s camera turn AND decoded ElevenLabs audio (with 1 auto-retry)
+  // so the avatar never starts moving his lips before real voice audio is ready!
   const estSpeechMs = Math.max(3800, Math.min(7600, String(voiceLine).length * 58));
-  avatar.startSpeech(voiceLine, estSpeechMs, isCelebration);
 
   if (streamPromise) {
-    const streamedOk = await audioMixer.playVoiceStreamResponse(streamPromise);
-    if (!streamedOk) {
-      room.chatMonitor.setStatus('LIVE · TTS FALLBACK (CHECK AUDIO/ELEVENLABS)');
+    const retryOpts = {
+      workerUrl: effectiveWorkerUrl,
+      token: effectiveToken,
+      text: voiceLine,
+    };
+    const [, prepared] = await Promise.all([
+      delay(500),
+      audioMixer.prepareVoicePlayback(streamPromise, retryOpts),
+    ]);
+    if (seqId !== activeSpeakSeq) return;
+
+    if (prepared.ok) {
+      const exactSpeechMs = prepared.durationMs > 0 ? prepared.durationMs : estSpeechMs;
+      avatar.startSpeech(voiceLine, exactSpeechMs, isCelebration);
+      const playedOk = await audioMixer.playPreparedVoice(prepared);
+      if (!playedOk) {
+        console.warn('[handleAvatarSpeak] Voice playback failed even after decode');
+        room.chatMonitor.setStatus('LIVE · TTS PLAYBACK ERROR');
+      }
+    } else {
+      // Never silently mouth words via broken OBS speechSynthesis when ElevenLabs fails
+      console.warn('[handleAvatarSpeak] ElevenLabs TTS unavailable after retry:', prepared.error);
+      room.chatMonitor.setStatus(`LIVE · TTS ERROR (${prepared.error || 'RETRY'})`);
+      await delay(1200);
+    }
+  } else {
+    await delay(500);
+    if (seqId !== activeSpeakSeq) return;
+    avatar.startSpeech(voiceLine, estSpeechMs, isCelebration);
+    if (audioBase64) {
+      await audioMixer.playVoiceBase64(audioBase64);
+    } else {
       await audioMixer.simulateDemoSpeech(voiceLine);
     }
-  } else if (audioBase64) {
-    await audioMixer.playVoiceBase64(audioBase64);
-  } else {
-    await audioMixer.simulateDemoSpeech(voiceLine);
   }
   if (seqId !== activeSpeakSeq) return;
 

@@ -33,6 +33,7 @@ const AUTO_LIVE_MISS_CACHE_MS = 900000;  // 15-min offline negative cache (prote
 const QUOTA_BACKOFF_MS = 600000;         // 10-min circuit breaker on quotaExceeded
 
 let lastGeminiError = { msg: '', at: 0 };
+let lastTtsError = { msg: '', at: 0 };
 let lastYtPoll = { at: 0, liveChatId: '', nextPageToken: '', videoId: '' };
 let lastChatActivityAt = 0;
 let ytQuotaPausedUntil = 0;
@@ -146,6 +147,7 @@ export default {
           ytAdaptivePollMs: getAdaptivePollMs(Date.now()),
           ytQuotaPaused: Date.now() < ytQuotaPausedUntil,
           lastGeminiError: lastGeminiError.msg || null,
+          lastTtsError: lastTtsError.msg || null,
         },
         200,
         env,
@@ -173,8 +175,11 @@ export default {
           text,
         });
         if (!streamed?.response?.body) {
+          lastTtsError = { msg: 'ElevenLabs stream unavailable', at: Date.now() };
+          console.error(JSON.stringify({ tag: 'TTS_STREAM_EMPTY' }));
           return jsonResponse({ error: 'ElevenLabs stream unavailable' }, 502, env, request);
         }
+        lastTtsError = { msg: '', at: 0 };
         return new Response(streamed.response.body, {
           status: 200,
           headers: {
@@ -185,7 +190,10 @@ export default {
           },
         });
       } catch (err) {
-        return jsonResponse({ error: err.message || 'TTS stream failed' }, 502, env, request);
+        const msg = err.message || 'TTS stream failed';
+        lastTtsError = { msg, at: Date.now() };
+        console.error(JSON.stringify({ tag: 'TTS_STREAM_ERR', error: msg }));
+        return jsonResponse({ error: msg }, 502, env, request);
       }
     }
 

@@ -55,25 +55,43 @@ async function fetchElevenLabsAudio({
           },
         };
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': cleanKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20000),
-    });
+    let res = null;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'xi-api-key': cleanKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (netErr) {
+      lastErr = `ElevenLabs network/timeout on ${candidate}: ${netErr?.message || netErr}`;
+      console.warn(JSON.stringify({ tag: 'TTS_RETRY', model: candidate, reason: lastErr }));
+      await new Promise((r) => setTimeout(r, 350));
+      continue;
+    }
 
     if (res.ok) {
+      const contentLen = res.headers.get('content-length');
+      if (contentLen === '0') {
+        lastErr = `ElevenLabs returned 0 bytes on ${candidate}`;
+        console.warn(JSON.stringify({ tag: 'TTS_RETRY', model: candidate, reason: lastErr }));
+        continue;
+      }
       return { response: res, modelUsed: candidate };
     }
 
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     lastErr = `ElevenLabs TTS failed (${res.status}) on ${candidate}: ${detail}`;
-    if (res.status === 401 || res.status === 403 || res.status === 429) {
+    console.warn(JSON.stringify({ tag: 'TTS_FAIL', model: candidate, status: res.status, detail }));
+    if (res.status === 401 || res.status === 403) {
       break;
+    }
+    if (res.status === 429 || res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 400));
     }
   }
 

@@ -260,8 +260,8 @@ export class AudioMixer {
   }
 
   /**
-   * Starts the streaming ElevenLabs request immediately (can be called BEFORE the
-   * 500ms avatar camera-turn so audio chunks are already arriving when speech begins).
+   * Starts the ElevenLabs request immediately (can be called BEFORE the
+   * 500ms avatar camera-turn so audio is already downloading as he turns).
    */
   prefetchVoiceStream({ workerUrl, token, text }) {
     if (!workerUrl || !token || !text) return null;
@@ -281,174 +281,100 @@ export class AudioMixer {
   }
 
   /**
-   * Plays a streaming audio/mpeg Response from /api/tts-stream using MediaSource
-   * (starts playback on the first audio chunk!) with automatic fallback to buffered
-   * Web Audio / HTMLAudioElement playback if MSE rejects an MP3 chunk or autoplay blocks.
+   * Downloads and validates full MP3 audio bytes from /api/tts-stream (with 1 automatic
+   * retry on transient errors / empty bodies), then decodes into a Web Audio AudioBuffer.
+   * Avoids Chromium/OBS CEF MediaSource MP3 frame-boundary glitches and silent truncation.
    */
-  async playVoiceStreamResponse(responsePromise) {
+  async prepareVoicePlayback(responsePromise, retryOpts = null) {
+    await this.init();
+
+    const readMp3Bytes = async (resPromise) => {
+      const res = await resPromise;
+      if (!res || !res.ok) {
+        const status = res?.status || 'NET';
+        const errBody = res ? await res.text().catch(() => '') : '';
+        console.warn(`[AudioMixer] /api/tts-stream failed (${status}):`, errBody.slice(0, 160));
+        return { bytes: null, status };
+      }
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 256) {
+        console.warn('[AudioMixer] /api/tts-stream returned empty/tiny audio:', buf?.byteLength || 0);
+        return { bytes: null, status: 'EMPTY' };
+      }
+      return { bytes: buf, status: 200 };
+    };
+
+    let result = await readMp3Bytes(responsePromise);
+
+    // One fast retry if the first request hit a transient 429/5xx/network/empty glitch
+    if (!result.bytes && retryOpts?.workerUrl && retryOpts?.token && retryOpts?.text) {
+      await new Promise((r) => setTimeout(r, 350));
+      result = await readMp3Bytes(this.prefetchVoiceStream(retryOpts));
+    }
+
+    if (!result.bytes) {
+      return { ok: false, error: result.status, audioBuffer: null, arrayBuffer: null, durationMs: 0 };
+    }
+
+    // Decode into AudioBuffer so lip-sync matches exact real audio duration
+    if (this.ctx && this.ctx.state === 'running') {
+      try {
+        const audioBuffer = await this.ctx.decodeAudioData(result.bytes.slice(0));
+        return {
+          ok: true,
+          audioBuffer,
+          arrayBuffer: result.bytes,
+          durationMs: Math.round(audioBuffer.duration * 1000),
+        };
+      } catch (err) {
+        console.warn('[AudioMixer] decodeAudioData failed, keeping raw MP3 fallback:', err?.message);
+      }
+    }
+
+    return {
+      ok: true,
+      audioBuffer: null,
+      arrayBuffer: result.bytes,
+      durationMs: 0,
+    };
+  }
+
+  /**
+   * Plays a prepared AudioBuffer (or raw MP3 fallback if AudioContext isn't running)
+   * with automatic music ducking and real-time voiceAnalyser lip-sync levels.
+   */
+  async playPreparedVoice(prepared) {
+    if (!prepared?.ok) return false;
     await this.init();
     this.duckMusic(true);
 
     try {
-      const res = await responsePromise;
-      if (!res || !res.ok || !res.body) {
-        console.warn('[AudioMixer] /api/tts-stream returned HTTP', res?.status);
-        return false;
+      if (prepared.audioBuffer && this.ctx && this.ctx.state === 'running') {
+        await new Promise((resolve) => {
+          const src = this.ctx.createBufferSource();
+          src.buffer = prepared.audioBuffer;
+          src.connect(this.voiceGain);
+          src.onended = resolve;
+          src.start(0);
+        });
+        return true;
       }
-
-      const canStreamMse =
-        typeof window !== 'undefined' &&
-        'MediaSource' in window &&
-        typeof window.MediaSource.isTypeSupported === 'function' &&
-        window.MediaSource.isTypeSupported('audio/mpeg');
-
-      if (!canStreamMse) {
-        const buf = await res.arrayBuffer();
-        return await this._playMp3ArrayBuffer(buf);
+      if (prepared.arrayBuffer) {
+        return await this._playMp3ArrayBuffer(prepared.arrayBuffer);
       }
-
-      // Collect raw chunks while streaming into MSE so if MSE fails we can immediately
-      // fall back to decodeAudioData on the exact same bytes without a second API call!
-      const collectedChunks = [];
-      let mseSucceeded = false;
-
-      await new Promise((resolve) => {
-        const mediaSource = new MediaSource();
-        const objectUrl = URL.createObjectURL(mediaSource);
-        const audio = new Audio();
-        audio.src = objectUrl;
-        audio.crossOrigin = 'anonymous';
-        audio.volume = Math.min(1, this.voiceVolume);
-
-        let mediaNode = null;
-        if (this.ctx && this.ctx.state === 'running') {
-          try {
-            mediaNode = this.ctx.createMediaElementSource(audio);
-            mediaNode.connect(this.voiceGain);
-          } catch {
-            // Play directly via HTMLAudioElement if graph binding fails
-          }
-        }
-
-        let settled = false;
-        let safetyTimer = null;
-        const finish = (ok) => {
-          if (settled) return;
-          settled = true;
-          mseSucceeded = ok;
-          if (safetyTimer) clearTimeout(safetyTimer);
-          try {
-            audio.pause();
-            audio.removeAttribute('src');
-            audio.load();
-          } catch {
-            // ignore
-          }
-          if (mediaNode) {
-            try {
-              mediaNode.disconnect();
-            } catch {
-              // ignore
-            }
-          }
-          URL.revokeObjectURL(objectUrl);
-          resolve();
-        };
-
-        safetyTimer = setTimeout(() => finish(false), 30000);
-        audio.onended = () => finish(true);
-        audio.onerror = () => finish(false);
-
-        mediaSource.addEventListener(
-          'sourceopen',
-          async () => {
-            try {
-              const sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
-              const reader = res.body.getReader();
-              let startedPlayback = false;
-
-              const appendChunk = (chunk) =>
-                new Promise((resAppend, rejAppend) => {
-                  const onEnd = () => {
-                    sourceBuffer.removeEventListener('updateend', onEnd);
-                    sourceBuffer.removeEventListener('error', onErr);
-                    resAppend();
-                  };
-                  const onErr = (e) => {
-                    sourceBuffer.removeEventListener('updateend', onEnd);
-                    sourceBuffer.removeEventListener('error', onErr);
-                    rejAppend(e);
-                  };
-                  sourceBuffer.addEventListener('updateend', onEnd);
-                  sourceBuffer.addEventListener('error', onErr);
-                  sourceBuffer.appendBuffer(chunk);
-                });
-
-              while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                if (value && value.byteLength > 0) {
-                  collectedChunks.push(value);
-                  if (!settled) {
-                    await appendChunk(value);
-                    if (!startedPlayback) {
-                      startedPlayback = true;
-                      try {
-                        await audio.play();
-                      } catch (playErr) {
-                        console.warn('[AudioMixer] MSE audio.play() blocked:', playErr?.message);
-                        // Drain remaining chunks so fallback can play them
-                        while (true) {
-                          const rest = await reader.read();
-                          if (rest.done) break;
-                          if (rest.value?.byteLength) collectedChunks.push(rest.value);
-                        }
-                        finish(false);
-                        return;
-                      }
-                    }
-                  }
-                }
-              }
-
-              if (!settled && mediaSource.readyState === 'open') {
-                if (sourceBuffer.updating) {
-                  await new Promise((r) =>
-                    sourceBuffer.addEventListener('updateend', r, { once: true })
-                  );
-                }
-                mediaSource.endOfStream();
-              }
-              if (!startedPlayback) {
-                finish(false);
-              }
-            } catch (err) {
-              console.warn('[AudioMixer] MSE stream fallback triggered:', err?.message || err);
-              finish(false);
-            }
-          },
-          { once: true }
-        );
-      });
-
-      if (mseSucceeded) return true;
-
-      // Clean fallback: play collected bytes via Web Audio decodeAudioData
-      if (collectedChunks.length > 0) {
-        const total = collectedChunks.reduce((acc, c) => acc + c.byteLength, 0);
-        const merged = new Uint8Array(total);
-        let offset = 0;
-        for (const c of collectedChunks) {
-          merged.set(c, offset);
-          offset += c.byteLength;
-        }
-        return await this._playMp3ArrayBuffer(merged.buffer);
-      }
-
       return false;
     } finally {
       this.duckMusic(false);
     }
+  }
+
+  /**
+   * Backwards-compatible wrapper that fetches/buffers and plays /api/tts-stream reliably.
+   */
+  async playVoiceStreamResponse(responsePromise, retryOpts = null) {
+    const prepared = await this.prepareVoicePlayback(responsePromise, retryOpts);
+    if (!prepared.ok) return false;
+    return await this.playPreparedVoice(prepared);
   }
 
   async _playMp3ArrayBuffer(arrayBuffer) {
@@ -468,21 +394,26 @@ export class AudioMixer {
       console.warn('[AudioMixer] decodeAudioData failed, trying Blob Audio:', err?.message);
     }
 
-    // Last-resort HTMLAudioElement playback from Blob URL
+    // Last-resort HTMLAudioElement playback from Blob URL (accurately reports failures!)
     try {
       const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
-      await new Promise((resolve) => {
+      return await new Promise((resolve) => {
         const audio = new Audio(blobUrl);
         audio.volume = Math.min(1, this.voiceVolume);
-        const done = () => {
+        let settled = false;
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
           URL.revokeObjectURL(blobUrl);
-          resolve();
+          resolve(ok);
         };
-        audio.onended = done;
-        audio.onerror = done;
-        audio.play().catch(done);
+        audio.onended = () => done(true);
+        audio.onerror = () => done(false);
+        audio.play().catch((err) => {
+          console.warn('[AudioMixer] Blob audio.play() rejected:', err?.message || err);
+          done(false);
+        });
       });
-      return true;
     } catch {
       return false;
     }

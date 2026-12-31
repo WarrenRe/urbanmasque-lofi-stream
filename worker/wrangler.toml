@@ -2,6 +2,9 @@ name = "urbanmasque-lofi-worker"
 main = "src/index.js"
 compatibility_date = "2025-12-01"
 
+[observability]
+enabled = true
+
 [vars]
 # Restrict to Warren's GitHub Pages origin
 ALLOWED_ORIGIN = "https://warrenre.github.io"
